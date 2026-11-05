@@ -65,3 +65,13 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** Manuchim decided to keep the repo on his personal GitHub account.
 **Learning:** A Go module's path is its import path forever. Changing it later means rewriting every import and breaking anyone who depends on it. Personal-account modules are common (e.g. spf13/cobra, mattn/go-sqlite3).
 **Rule going forward:** Use `go mod init github.com/mxnuchim/relaymq`. Every import uses that prefix. Don't move the repo without planning the module path change.
+
+## 2026-11-05 18:57 WAT — [go] `go run` does not propagate your program's exit code
+**Context:** Verifying that `relaymq <unknown>` exits 2 as intended.
+**Learning:** `go run ./cmd/relaymq bogus` printed `exit status 2` to stderr but `$?` was **1**. `go run` is a wrapper process: it reports the child's status as text and exits 1 itself whenever the child is non-zero. Building the binary and running it directly gave the real code, 2.
+**Rule going forward:** Never assert exit codes through `go run`. Build to a temp path (or use `go test`) when a test or script depends on the exact code.
+
+## 2026-11-05 18:57 WAT — [go] A subcommand is not a flag, so `flag` is the wrong tool for it
+**Context:** Choosing how to parse `relaymq version` with the standard library only.
+**Learning:** The stdlib `flag` package parses `-version`-style options and stops at the first non-flag argument; it has no concept of subcommands (you have to hand-dispatch on `flag.Arg(0)` and build a second FlagSet per subcommand anyway). A plain `switch` on `os.Args[1:]` is shorter and clearer for this.
+**Rule going forward:** Dispatch subcommands with a switch on `os.Args[1:]`. Reach for `flag` (one `flag.FlagSet` per subcommand) only once a subcommand actually takes options, e.g. `relaymq serve --port 7070`.

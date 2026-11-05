@@ -2,3 +2,9 @@
 bin/
 *.log
 .relaymq/
+
+# Go
+/relaymq
+*.test
+coverage.out
+coverage.html

@@ -72,3 +72,15 @@ Entry format:
 **Result:** Module path decided: `github.com/mxnuchim/relaymq`.
 **Files:** CLAUDE.md, .claude/settings.json, journal/EXECUTION.md, journal/LEARNINGS.md
 **Next:** Install Go, then M0 + M1 via Claude Code.
+
+## 2026-11-05 18:57 WAT — M0: Go module and CLI skeleton
+**Goal:** First Go code in the repo: a module, a package layout, and a CLI entry point that runs.
+**Steps:**
+1. Verified the module instead of re-running init: `go.mod` already existed (untracked) with `module github.com/mxnuchim/relaymq` and `go 1.27.3`, matching the LEARNINGS 2026-11-05 12:47 decision. Toolchain is go1.27.3 darwin/arm64.
+2. Created `cmd/relaymq/main.go`: standard library only, dispatching on `os.Args` with a switch. `relaymq version` prints `relaymq 0.0.1-dev`; bare `relaymq` prints `broker not implemented yet`; an unknown command prints usage to stderr and exits 2. Skipped the `flag` package deliberately — `version` is a subcommand, not a flag, and `flag` has no view on subcommands. Commented the package/const/visibility/os.Args concepts inline.
+3. Created the empty `internal/queue/` directory for M1a.
+4. Extended `.gitignore` for Go: `/relaymq`, `*.test`, `coverage.out`, `coverage.html` (`bin/` was already there).
+5. Ran the acceptance checks: both CLI paths print correctly, `go vet ./...` clean, `gofmt -l .` clean, `go build ./...` ok. Confirmed the unknown-command exit code is really 2 by running a built binary (see LEARNINGS this date — `go run` hides it).
+**Result:** M0 done, all acceptance criteria met. No queue code yet.
+**Files:** go.mod (now tracked), cmd/relaymq/main.go, .gitignore
+**Next:** M1a — the single-queue state machine in internal/queue. Claude writes types, signatures, stubs and the failing tests; Manuchim implements the bodies.
