@@ -75,3 +75,6 @@ A first-run demo spins up simulated producers and consumers inside the broker, s
 
 ### D-010 · 2026-10-26 01:37 WAT · PROPOSED · Motion is accessible and bounded
 Respect `prefers-reduced-motion` (particles become static counters). Cap rendered particles and sample at high throughput, so the UI never falls behind the broker.
+
+### 2026-11-05 19:05 WAT · no new decisions — M0 + M1a session
+No UI or visual decisions were made. This session built the Go module, the CLI skeleton and the internal/queue state machine scaffolding; it produced no user-facing surface. The tokens block above is unchanged.

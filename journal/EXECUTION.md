@@ -84,3 +84,27 @@ Entry format:
 **Result:** M0 done, all acceptance criteria met. No queue code yet.
 **Files:** go.mod (now tracked), cmd/relaymq/main.go, .gitignore
 **Next:** M1a — the single-queue state machine in internal/queue. Claude writes types, signatures, stubs and the failing tests; Manuchim implements the bodies.
+
+## 2026-11-05 19:04 WAT — M1a scaffolding: types, signatures and failing tests (handed to Manuchim)
+**Goal:** Give Manuchim a complete, compiling skeleton of the single-queue state machine plus a full failing test suite, so he implements the six method bodies himself.
+**Steps:**
+1. Settled two design forks with Manuchim before writing code:
+   - `MessageID` is `uint64`, a per-queue sequence from 1. He asked whether a UUID would work: UUIDv4 is random so it fails the "sortable" requirement; UUIDv7 is time-sortable but needs the project's first dependency (`github.com/google/uuid`). Chose the counter — sortable by definition, zero deps, cheapest map key. IDs are per-queue sequence numbers like Kafka offsets, so M2 identifies a message by (queue, id).
+   - A requeued message (nack or lease expiry) goes to the **BACK** of the ready queue, so a poison message cannot block the messages behind it. Trade-off accepted: redelivery order is by re-entry time, not publish time.
+2. Wrote six source files in internal/queue, one per concept, each with inline explanations of the Go concept it introduces: id.go (named types), state.go (iota, no real enums), clock.go (implicit interfaces), errors.go (sentinels, %w, errors.Is), event.go (the event contract), queue.go (package doc with the state diagram, Config, Delivery, Stats, message, Queue).
+3. Implemented only the non-state-machine plumbing: `New`, `Config.withDefaults`, and the three `String()` methods. Left `Publish`, `Receive`, `Ack`, `Nack`, `ExpireLeases` and `Stats` as stubs returning zero values, with a doc comment each specifying the exact contract (states checked, errors returned, event emitted, invariant to hold).
+4. Fixed the event contract to "exactly one event per successful transition" — a nack that exhausts attempts emits EventDeadLettered alone, never EventNacked + EventDeadLettered. Documented it as a table in event.go.
+5. Wrote internal/queue/queue_test.go: 28 tests / 41 including subtests, `package queue` (internal test) so assertions can check `q.ready` and `q.messages` directly. Test doubles: `*fakeClock` with Advance, `*recordingSink` with drain. Covers every item on the brief plus body-copy semantics in both directions and the lease-exactly-at-deadline boundary.
+6. `go vet` caught a real bug in my own test: `d != Delivery{}` does not compile because Delivery holds a []byte and slices are not comparable. Replaced with field checks. Also tightened two sloppy spots: removed a placeholder assertion, and changed a `t.Logf` that should have been a `t.Errorf` (the expected sweep count was 4; the correct answer is 3).
+**Result:** Compiles, `go vet` clean, `gofmt` clean. `go test ./...` fails as intended: 23 tests fail with readable assertion messages, 5 pass. The 5 passing are the plumbing I implemented (`TestConfigExplicitValuesWin`, `TestStateString`, `TestEventTypeString`, `TestMessageIDString`) plus `TestReceiveOnEmptyQueue`, which passes only because the stub already returns false — it is not real evidence yet. Nothing is committed: M1a gets one commit once the bodies are in and the review passes.
+**Files:** internal/queue/{id,state,clock,errors,event,queue}.go, internal/queue/queue_test.go
+**Next:** Manuchim implements the six method bodies. Then `go test -race ./...`, `go vet ./...`, `gofmt -l .`, Claude reviews, then one M1a commit. After that M1b: wrap the queue in an owning goroutine (actor pattern), a background ticker calling ExpireLeases, and an `Event.Cause` field so a dead-letter says whether it came from a nack or an expiry. Later: `Queue.Name` + `Event.Queue` for M2, lease extension/heartbeat, delayed messages (M3).
+
+## 2026-12-01 00:15 WAT — Housekeeping: shipping mode
+**Goal:** Switch the project from teaching mode to shipping mode and commit the pending journal work.
+**Steps:**
+1. CLAUDE.md: replaced the "primarily a learning project / teaching mode" wording with "Shipping mode: Claude implements, Manuchim reviews", plus the rule that an irreversible or ambiguous decision gets a PROPOSED journal entry, a safest-default choice, and no stop. Pillars, Go conventions, journal rules and git rules unchanged.
+2. Committed the three root log pointer files (EXECUTION.md, LEARNINGS.md, INTERFACE.md) together with the pending journal/ changes from the M0 + M1a scaffolding session.
+**Result:** Mode switched. Working tree clean before M1a implementation starts.
+**Files:** CLAUDE.md, EXECUTION.md, LEARNINGS.md, INTERFACE.md, journal/*
+**Next:** M1a — implement the six state machine methods and add Event.Cause.

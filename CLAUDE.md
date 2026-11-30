@@ -2,7 +2,9 @@
 
 A lightweight, local-first message broker for background jobs, written in Go. It has dead-simple setup, built-in observability, and a live interactive UI that makes message behavior easy to understand.
 
-Owner: Manuchim. **This is primarily a learning project** (message-broker internals, built in Go). Optimize for clarity and understanding over cleverness. Explain non-obvious Go or systems choices in code comments and in journal/LEARNINGS.md.
+Owner: Manuchim. **Shipping mode (decided 2026-12-01, replaces the earlier learning/teaching mode): Claude implements, Manuchim reviews.** Claude writes all the code and works autonomously through milestones without stopping for hand-offs; Manuchim reviews the result. Still favour clarity over cleverness, and record non-obvious Go or systems choices in code comments and in journal/LEARNINGS.md — but don't explain Go basics.
+
+If a decision is irreversible or genuinely ambiguous, record it in the journal as `PROPOSED`, pick the safest default, and keep going.
 
 **Language: Go (decided 2026-10-27, replaces Rust).** Rust is being learned in separate projects, not this one. Go conventions: one goroutine owns each queue's state (actor pattern; other goroutines send it commands over channels). Always run tests with `go test -race ./...`. Prefer the standard library; add dependencies only when they clearly pay for themselves.
 

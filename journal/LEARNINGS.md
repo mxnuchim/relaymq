@@ -75,3 +75,23 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** Choosing how to parse `relaymq version` with the standard library only.
 **Learning:** The stdlib `flag` package parses `-version`-style options and stops at the first non-flag argument; it has no concept of subcommands (you have to hand-dispatch on `flag.Arg(0)` and build a second FlagSet per subcommand anyway). A plain `switch` on `os.Args[1:]` is shorter and clearer for this.
 **Rule going forward:** Dispatch subcommands with a switch on `os.Args[1:]`. Reach for `flag` (one `flag.FlagSet` per subcommand) only once a subcommand actually takes options, e.g. `relaymq serve --port 7070`.
+
+## 2026-11-05 19:04 WAT — [go] A struct containing a slice is not comparable, so == will not compile
+**Context:** Asserting that Receive returns an empty Delivery: `if d != (Delivery{})`.
+**Learning:** Go defines no `==` for slices (only against nil), so any struct with a slice field is non-comparable and `==` on it is a compile error — caught here by `go vet` before `go test`. `Delivery` has a `Body []byte`, so it can never be compared whole. Structs of only comparable fields (numbers, strings, bools, pointers, time.Time) compare fine, which is why `Stats` and `Event` were deliberately defined that way and can be asserted with a single `==`.
+**Rule going forward:** Design small result/record structs out of comparable fields only, so tests can assert them with `==`. When a struct must carry a slice, compare field by field and use `bytes.Equal` for the slice. Never reach for `reflect.DeepEqual` just to dodge this.
+
+## 2026-11-05 19:04 WAT — [go] Stub with zero values, not panic("TODO"), when the tests come first
+**Context:** Handing over 28 failing tests against unimplemented method bodies.
+**Learning:** A `panic` inside a test does not just fail that test — it tears down the whole test binary, so the first stub hit hides every other failure. Stubs returning zero values let all 28 tests run and report real assertion messages, which is what makes the suite usable as a specification. The cost is that a few tests pass for the wrong reason (here `TestReceiveOnEmptyQueue` passes because the stub returns `false` anyway), so a green test against a stub proves nothing until the body exists.
+**Rule going forward:** In a test-first handoff, stubs return zero values. Note which tests pass spuriously so nobody reads them as evidence.
+
+## 2026-11-05 19:04 WAT — [tooling] gofmt reformats code blocks inside doc comments
+**Context:** An ASCII state diagram in the internal/queue package doc kept being reported by `gofmt -l`.
+**Learning:** Since Go 1.19 gofmt also formats doc comments, including re-indenting the tab-indented blocks it treats as code. Hand-aligned ASCII art gets shifted. It is not a warning — the file is simply "unformatted" until gofmt rewrites it.
+**Rule going forward:** Write the comment, then run `gofmt -w` and keep what it produces. Check diagrams still line up afterwards with `gofmt -d` rather than fighting it.
+
+## 2026-11-05 19:05 WAT — [tooling] Two Stop hooks guard the journal, and they disagree on where it lives
+**Context:** Finishing the M0 + M1a session. The project hook passed, then a second hook blocked the stop anyway.
+**Learning:** There are two Stop hooks in play. The project's own `.claude/hooks/journal-guard.sh` checks `journal/EXECUTION.md` and was satisfied. A separate global hook, `~/.claude/hooks/work-logs.sh` (outside this repo, so it applies to every project), looks for `EXECUTION.md`, `LEARNINGS.md` and `INTERFACE.md` at the **repository root** and cannot see `journal/`. Updating the journal correctly therefore still blocked the session.
+**Rule going forward:** Keep the canonical log in `journal/` as CLAUDE.md specifies, and keep three thin pointer files at the repo root so the global hook resolves. Never fork the content into two real copies — a second copy will drift and a future session will not know which is true. If the duplication becomes annoying, the fix is to edit the global hook to look in `journal/` first, not to move the journal.
