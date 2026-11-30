@@ -165,3 +165,14 @@ Entry format:
 **Result:** 114 tests (166 with subtests) pass under `-race`, repeated with `-count=3`. gofmt and vet clean.
 **Files:** internal/queue/{queue,state,event,errors}.go, internal/queue/reliability_test.go, internal/broker/{actor,broker,broker_test}.go, internal/httpapi/{server,server_test}.go
 **Next:** README quickstart, examples/curl.sh, final summary.
+
+## 2026-12-01 00:40 WAT — Finish: README, example script, verification
+**Goal:** Make the project usable by someone who has never seen it, and verify the docs actually work.
+**Steps:**
+1. Rewrote README.md: a 60-second quickstart (build, publish, long-poll receive, ack, check stats), a plain-English explanation of leases / at-least-once / late acks / backoff / dead-lettering with the state diagram, a full API reference including the error-code table, configuration, and the package layout.
+2. examples/curl.sh: the whole flow against a live broker — happy path with a heartbeat, nack and redelivery with attempt 2, dead-lettering, requeue, an abandoned lease taken over by another consumer, the refused late ack, dedupe, and a delayed publish. It checks /healthz first and prints a usable message if no broker is running, and uses a per-run queue name so repeated runs start clean.
+3. Ran the script against a real binary. It exposed a misleading demo step: the "late ack" case was returning `not_leased` rather than `wrong_consumer`, because an expired lease goes into backoff and nobody else had picked the message up yet. Restructured it so another consumer long-polls until the broker re-offers the message, which produces the real `wrong_consumer` conflict, and then shows the rightful holder still being able to ack.
+4. Re-ran every README quickstart command verbatim against the running binary and confirmed the documented output, then confirmed a clean SIGTERM shutdown.
+**Result:** 114 tests (166 with subtests) pass under `-race`; gofmt and vet clean. The quickstart and the example script are both verified working, not just written.
+**Files:** README.md, examples/curl.sh
+**Next:** Prompt 2 — recommended order is durability (WAL + replay), then the event stream over SSE, then the UI, then the SDK. Reasoning in the session summary.

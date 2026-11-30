@@ -1,1 +1,225 @@
-# relaymq
+# RelayMQ
+
+A lightweight, local-first message broker for background jobs, written in Go.
+One binary, zero config, at-least-once delivery, and every state change
+observable.
+
+> Early development. Single node by design — no clustering, no replication.
+> Messages live in memory; persistence is not implemented yet.
+
+## 60-second quickstart
+
+Build and start the broker:
+
+```bash
+go build -o relaymq ./cmd/relaymq && ./relaymq
+```
+
+It listens on `:7070`. Now, in another terminal, publish a job:
+
+```bash
+curl -s -X POST localhost:7070/v1/queues/emails/messages -d '{"body":{"to":"ada@example.com"}}'
+```
+
+```json
+{"id":1}
+```
+
+The queue was created by that publish — there is nothing to declare first.
+Now take the job, with a 20-second long poll so the consumer waits instead of
+spinning:
+
+```bash
+curl -s -X POST "localhost:7070/v1/queues/emails/receive?consumer=worker-1&wait=20s"
+```
+
+```json
+{"id":1,"body":{"to":"ada@example.com"},"attempt":1,"lease_deadline":"2026-12-01T12:00:30Z"}
+```
+
+The message is now *leased* to `worker-1` until `lease_deadline`. Do the work,
+then acknowledge it:
+
+```bash
+curl -s -X POST localhost:7070/v1/queues/emails/messages/1/ack -d '{"consumer":"worker-1"}'
+```
+
+Check what happened:
+
+```bash
+curl -s localhost:7070/v1/queues/emails
+```
+
+```json
+{"name":"emails","config":{"lease_ms":30000,"max_attempts":5,"backoff_base_ms":1000,"backoff_max_ms":300000,"dedupe_window_ms":300000},"stats":{"ready":0,"leased":0,"acked":1,"dead":0,"delayed":0}}
+```
+
+For the whole flow in one script, including failure handling:
+
+```bash
+./examples/curl.sh
+```
+
+## How delivery works
+
+Every message is always in exactly one state:
+
+```
+                   receive                 ack
+   (publish) →  ready  ──────────→  leased  ──────→  acked
+                  ↑                   │  │
+          timer   │                   │  │  nack / lease expiry,
+     ┌────────────┘      nack /       │  │  out of attempts
+     │                lease expiry    │  │
+  delayed  ←──────────────────────────┘  └──────→  dead
+```
+
+- **Delivery is at-least-once.** A worker can finish a job and crash before its
+  ack arrives, so the broker redelivers and the job runs twice. Make your
+  handlers idempotent; use `dedupe_key` on publish to stop a retrying
+  *producer* from enqueueing twice.
+- **A lease is how a crash is noticed.** `receive` lends a message out with a
+  deadline instead of deleting it. Miss the deadline and the broker assumes the
+  worker died and gives the message to someone else. Long jobs call `extend` to
+  heartbeat.
+- **A late ack is refused.** If your lease expired and another consumer took
+  over, your `ack` returns `409 wrong_consumer` — it must not mark work done
+  that someone else is still doing.
+- **Failures back off.** A `nack` or an expired lease sends the message to
+  `delayed` for an exponential, jittered delay (1s, 2s, 4s … capped at 5m)
+  before the next attempt.
+- **Giving up is explicit.** After `max_attempts` deliveries the message is
+  dead-lettered, and records *why* — `nack`, `lease_expired` or `manual`.
+
+## API reference
+
+All endpoints are under `/v1`, take and return JSON, and `{name}` is created on
+first publish.
+
+### Health
+
+| | |
+|---|---|
+| `GET /healthz` | `200 {"status":"ok"}` |
+
+### Queues
+
+| | |
+|---|---|
+| `GET /v1/queues` | All queues with config and stats. |
+| `GET /v1/queues/{name}` | One queue's config and stats. `404` if unknown. |
+| `PUT /v1/queues/{name}` | Create a queue. `201` if created, `200` if it already existed. |
+
+`PUT` body — every field optional; `0` means "use the default", and a negative
+value switches the feature off:
+
+```json
+{
+  "lease_ms": 30000,
+  "max_attempts": 5,
+  "backoff_base_ms": 1000,
+  "backoff_max_ms": 300000,
+  "dedupe_window_ms": 300000
+}
+```
+
+Creating an existing queue does **not** reconfigure it; it returns the current
+config unchanged.
+
+### Publishing
+
+`POST /v1/queues/{name}/messages`
+
+```json
+{ "body": <any JSON>, "delay_ms": 0, "dedupe_key": "" }
+```
+
+`body` is required and may be any JSON value. `delay_ms` holds the message in
+`delayed` before it can be received. `dedupe_key`, within the queue's dedupe
+window, makes the publish idempotent.
+
+- `201 {"id":1}` — message created.
+- `200 {"id":1,"deduplicated":true}` — the key was already used; nothing was
+  enqueued and this is the original message's id.
+
+### Receiving
+
+`POST /v1/queues/{name}/receive?consumer=ID&wait=20s`
+
+`consumer` is required and identifies who holds the lease. `wait` is an
+optional long poll (a Go duration, capped at 60s); it returns as soon as a
+message arrives rather than waiting the full period.
+
+- `200` with the delivery:
+  ```json
+  {"id":1,"body":{...},"attempt":1,"lease_deadline":"2026-12-01T12:00:30Z"}
+  ```
+  `attempt` counts from 1; anything higher means this is a redelivery.
+- `204` — nothing to deliver.
+
+### Settling a message
+
+Each takes `{"consumer":"ID"}` — the consumer holding the lease.
+
+| | |
+|---|---|
+| `POST /v1/queues/{name}/messages/{id}/ack` | Done. `204`. |
+| `POST /v1/queues/{name}/messages/{id}/nack` | Failed; retry after backoff, or dead-letter if out of attempts. `204`. |
+| `POST /v1/queues/{name}/messages/{id}/extend` | Still working; push the lease out. `200 {"lease_deadline":...}`. |
+
+### Dead letters
+
+| | |
+|---|---|
+| `GET /v1/queues/{name}/dead` | List dead-lettered messages, oldest first. |
+| `POST /v1/queues/{name}/dead/{id}/requeue` | Send one back to `ready` with a fresh attempt count. `204`. |
+
+```json
+{"messages":[{"id":3,"body":{...},"attempts":5,"cause":"lease_expired","dead_since":"..."}]}
+```
+
+### Errors
+
+Every failure uses one envelope:
+
+```json
+{"error":{"code":"wrong_consumer","message":"ack 1: relaymq: message is leased by a different consumer"}}
+```
+
+| Status | Code | Meaning |
+|---|---|---|
+| 400 | `invalid_request` | Malformed JSON, unknown field, missing `consumer`, bad id or `wait`. |
+| 404 | `queue_not_found` | No such queue. |
+| 404 | `message_not_found` | No such message in that queue. |
+| 409 | `not_leased` | The message is not leased, so there is no lease to settle. Includes a late ack after the lease lapsed. |
+| 409 | `wrong_consumer` | Leased, but to someone else. |
+| 409 | `not_dead` | Requeue was asked for on a message that is not dead-lettered. |
+| 503 | `shutting_down` | The broker is stopping. |
+
+## Configuration
+
+| | |
+|---|---|
+| `--addr` | Listen address. Beats `RELAYMQ_ADDR`. |
+| `RELAYMQ_ADDR` | Listen address. Beats the default. |
+| default | `:7070` |
+
+`SIGINT` or `SIGTERM` drains in-flight HTTP requests, then stops the queues.
+
+## Development
+
+```bash
+go test -race ./... && go vet ./... && gofmt -l .
+```
+
+`-race` is not optional here: the broker's whole design is about concurrency.
+
+Layout:
+
+| | |
+|---|---|
+| `cmd/relaymq` | CLI and server wiring. |
+| `internal/queue` | The message state machine. Pure, single-threaded, no I/O. |
+| `internal/broker` | One goroutine owns each queue; commands arrive over channels. |
+| `internal/httpapi` | The JSON API. |
+| `journal/` | Design decisions, execution log and learnings. Read it before changing anything. |

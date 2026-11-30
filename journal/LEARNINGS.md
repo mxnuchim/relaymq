@@ -155,3 +155,8 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** A batch of scripted edits to queue.go where the Queue struct change did not apply.
 **Learning:** Several `str.replace` calls in one script, without asserting the target was found, meant one stale pattern (gofmt had reflowed the comment it anchored on) silently did nothing. The build then failed with ten confusing "undefined field" errors pointing at the consequences rather than the cause, and I had to go looking for which edit had not landed.
 **Rule going forward:** Every scripted replacement asserts its anchor exists before replacing, and the file is written once at the end so a failed assertion leaves the file untouched. Anchor on code, not on reflowable prose comments.
+
+## 2026-12-01 00:40 WAT — [process] Run the example script, do not just write it
+**Context:** examples/curl.sh was written to demonstrate the late-ack conflict.
+**Learning:** The script read correctly and the broker behaved correctly, but the step labelled "this is the rule that stops two workers both marking one job done" actually printed `not_leased`, not `wrong_consumer`. An expired lease now goes into retry backoff first, so for a couple of hundred milliseconds nobody holds the message and a late ack is refused for the duller reason. The demo was technically passing and pedagogically wrong, and only running it showed that.
+**Rule going forward:** Every example in the README or examples/ is executed against a real broker before it is committed, and the actual output is read — not just the exit code. A doc that is subtly wrong is worse than no doc.
