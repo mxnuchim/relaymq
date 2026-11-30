@@ -1,0 +1,444 @@
+// Package httpapi serves RelayMQ's JSON API.
+//
+// Routing uses net/http's method patterns from Go 1.22 ("POST /v1/queues/{name}"),
+// so there is no framework and no dependency. Handlers do three things only:
+// decode and validate the request, call the broker, and encode the result.
+// Every rule about message state lives in internal/queue; every rule about
+// concurrency lives in internal/broker.
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/mxnuchim/relaymq/internal/broker"
+	"github.com/mxnuchim/relaymq/internal/queue"
+)
+
+// MaxReceiveWait caps how long a long-poll may hold a connection open. A
+// client asking for longer gets this instead of an error, since a capped wait
+// still behaves correctly — it just returns 204 sooner.
+const MaxReceiveWait = 60 * time.Second
+
+// maxBodyBytes bounds a request body. Without a limit, one client can make the
+// server allocate without end.
+const maxBodyBytes = 1 << 20 // 1 MiB
+
+// Server holds the API's dependencies.
+type Server struct {
+	broker *broker.Broker
+	log    *slog.Logger
+}
+
+// New returns an http.Handler serving the API.
+func New(b *broker.Broker, log *slog.Logger) *Server {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Server{broker: b, log: log}
+}
+
+// Handler builds the route table.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /v1/queues", s.handleListQueues)
+	mux.HandleFunc("PUT /v1/queues/{name}", s.handlePutQueue)
+	mux.HandleFunc("GET /v1/queues/{name}", s.handleGetQueue)
+	mux.HandleFunc("POST /v1/queues/{name}/messages", s.handlePublish)
+	mux.HandleFunc("POST /v1/queues/{name}/receive", s.handleReceive)
+	mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/ack", s.handleAck)
+	mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/nack", s.handleNack)
+	mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/extend", s.handleExtend)
+
+	return mux
+}
+
+// ---------------------------------------------------------------------------
+// Wire types. These are the API contract, kept separate from the internal
+// types on purpose: renaming a Go field must not change the JSON.
+// ---------------------------------------------------------------------------
+
+type errorBody struct {
+	Error errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type queueConfigBody struct {
+	LeaseMS     int64 `json:"lease_ms"`
+	MaxAttempts int   `json:"max_attempts"`
+}
+
+type statsBody struct {
+	Ready  int `json:"ready"`
+	Leased int `json:"leased"`
+	Acked  int `json:"acked"`
+	Dead   int `json:"dead"`
+}
+
+type queueBody struct {
+	Name   string          `json:"name"`
+	Config queueConfigBody `json:"config"`
+	Stats  statsBody       `json:"stats"`
+}
+
+type publishRequest struct {
+	Body json.RawMessage `json:"body"`
+
+	// DelayMS and DedupeKey are part of the published API shape but are not
+	// implemented until M3. Requests that set them are refused with 501 rather
+	// than silently ignored, because ignoring a requested delay would deliver
+	// a message the caller asked to hold back.
+	DelayMS   int64  `json:"delay_ms"`
+	DedupeKey string `json:"dedupe_key"`
+}
+
+type publishResponse struct {
+	ID queue.MessageID `json:"id"`
+}
+
+type deliveryBody struct {
+	ID            queue.MessageID `json:"id"`
+	Body          json.RawMessage `json:"body"`
+	Attempt       int             `json:"attempt"`
+	LeaseDeadline time.Time       `json:"lease_deadline"`
+}
+
+type consumerRequest struct {
+	Consumer string `json:"consumer"`
+}
+
+// ---------------------------------------------------------------------------
+// Handlers
+// ---------------------------------------------------------------------------
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleListQueues(w http.ResponseWriter, r *http.Request) {
+	snaps, err := s.broker.Queues(r.Context())
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+
+	out := make([]queueBody, 0, len(snaps))
+	for _, snap := range snaps {
+		out = append(out, toQueueBody(snap))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"queues": out})
+}
+
+func (s *Server) handlePutQueue(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+
+	// An empty body is valid here: "create with defaults".
+	var req queueConfigBody
+	if err := decodeOptionalJSON(r, &req); err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+	if req.LeaseMS < 0 {
+		s.writeInvalid(w, r, "lease_ms must not be negative")
+		return
+	}
+	if req.MaxAttempts < 0 {
+		s.writeInvalid(w, r, "max_attempts must not be negative")
+		return
+	}
+
+	cfg, created, err := s.broker.CreateQueue(name, broker.QueueConfig{
+		LeaseTimeout: time.Duration(req.LeaseMS) * time.Millisecond,
+		MaxAttempts:  req.MaxAttempts,
+	})
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+
+	stats, err := s.broker.Stats(r.Context(), name)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, toQueueBody(broker.QueueSnapshot{Name: name, Config: cfg, Stats: stats}))
+}
+
+func (s *Server) handleGetQueue(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+
+	cfg, err := s.broker.QueueConfigOf(name)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	stats, err := s.broker.Stats(r.Context(), name)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toQueueBody(broker.QueueSnapshot{Name: name, Config: cfg, Stats: stats}))
+}
+
+func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+
+	var req publishRequest
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+	if len(req.Body) == 0 {
+		s.writeInvalid(w, r, `"body" is required`)
+		return
+	}
+	if req.DelayMS != 0 {
+		s.writeNotImplemented(w, r, "delay_ms is not implemented yet")
+		return
+	}
+	if req.DedupeKey != "" {
+		s.writeNotImplemented(w, r, "dedupe_key is not implemented yet")
+		return
+	}
+
+	id, err := s.broker.Publish(r.Context(), name, req.Body)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, publishResponse{ID: id})
+}
+
+func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+
+	consumer := r.URL.Query().Get("consumer")
+	if consumer == "" {
+		s.writeInvalid(w, r, "consumer query parameter is required")
+		return
+	}
+
+	wait, err := parseWait(r.URL.Query().Get("wait"))
+	if err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+
+	d, ok, err := s.broker.ReceiveWait(r.Context(), name, consumer, wait)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	if !ok {
+		// 204: the request was fine, there is simply nothing to deliver.
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, deliveryBody{
+		ID:            d.ID,
+		Body:          json.RawMessage(d.Body),
+		Attempt:       d.Attempt,
+		LeaseDeadline: d.LeaseDeadline,
+	})
+}
+
+func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {
+	s.settle(w, r, s.broker.Ack)
+}
+
+func (s *Server) handleNack(w http.ResponseWriter, r *http.Request) {
+	s.settle(w, r, s.broker.Nack)
+}
+
+func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request) {
+	// Routed in M2, implemented in M3. Returning 501 keeps the URL stable
+	// without pretending the heartbeat works.
+	if _, _, err := s.messageTarget(r); err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+	s.writeNotImplemented(w, r, "lease extend is not implemented yet")
+}
+
+// settle handles ack and nack, which differ only in which broker call they
+// make.
+func (s *Server) settle(w http.ResponseWriter, r *http.Request, op func(ctx context.Context, name string, id queue.MessageID, consumer string) error) {
+	name, id, err := s.messageTarget(r)
+	if err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+
+	var req consumerRequest
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+	if req.Consumer == "" {
+		s.writeInvalid(w, r, `"consumer" is required`)
+		return
+	}
+
+	if err := op(r.Context(), name, id, req.Consumer); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// messageTarget pulls the queue name and message ID out of the path.
+func (s *Server) messageTarget(r *http.Request) (string, queue.MessageID, error) {
+	name := r.PathValue("name")
+	raw := r.PathValue("id")
+
+	id, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return "", 0, fmt.Errorf("message id %q is not a number", raw)
+	}
+	if id == 0 {
+		return "", 0, errors.New("message id must be greater than zero")
+	}
+	return name, queue.MessageID(id), nil
+}
+
+// ---------------------------------------------------------------------------
+// Encoding and error mapping
+// ---------------------------------------------------------------------------
+
+func toQueueBody(snap broker.QueueSnapshot) queueBody {
+	return queueBody{
+		Name: snap.Name,
+		Config: queueConfigBody{
+			LeaseMS:     snap.Config.LeaseTimeout.Milliseconds(),
+			MaxAttempts: snap.Config.MaxAttempts,
+		},
+		Stats: statsBody{
+			Ready:  snap.Stats.Ready,
+			Leased: snap.Stats.Leased,
+			Acked:  snap.Stats.Acked,
+			Dead:   snap.Stats.Dead,
+		},
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		// The header is already sent, so there is nothing to report to the
+		// client. The connection is broken or the payload is unencodable.
+		slog.Default().Debug("relaymq: writing response failed", "error", err)
+	}
+}
+
+// writeError maps an internal error to a status code and a stable error code.
+// This is the single place the mapping lives, so every endpoint answers the
+// same way for the same cause.
+func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, broker.ErrQueueNotFound):
+		s.write(w, http.StatusNotFound, "queue_not_found", err)
+
+	case errors.Is(err, queue.ErrNotFound):
+		s.write(w, http.StatusNotFound, "message_not_found", err)
+
+	case errors.Is(err, queue.ErrWrongConsumer):
+		// 409: the message exists and is leased, just not to this caller. The
+		// classic case is a late ack after the lease expired and another
+		// consumer took over.
+		s.write(w, http.StatusConflict, "wrong_consumer", err)
+
+	case errors.Is(err, queue.ErrNotLeased):
+		s.write(w, http.StatusConflict, "not_leased", err)
+
+	case errors.Is(err, broker.ErrInvalidName):
+		s.write(w, http.StatusBadRequest, "invalid_request", err)
+
+	case errors.Is(err, broker.ErrShutdown):
+		s.write(w, http.StatusServiceUnavailable, "shutting_down", err)
+
+	case errors.Is(err, r.Context().Err()) && r.Context().Err() != nil:
+		// The client went away; no point writing a body it cannot read.
+		return
+
+	default:
+		s.log.Error("relaymq: unhandled error", "method", r.Method, "path", r.URL.Path, "error", err)
+		s.write(w, http.StatusInternalServerError, "internal", errors.New("internal error"))
+	}
+}
+
+func (s *Server) writeInvalid(w http.ResponseWriter, r *http.Request, msg string) {
+	s.write(w, http.StatusBadRequest, "invalid_request", errors.New(msg))
+}
+
+func (s *Server) writeNotImplemented(w http.ResponseWriter, r *http.Request, msg string) {
+	s.write(w, http.StatusNotImplemented, "not_implemented", errors.New(msg))
+}
+
+func (s *Server) write(w http.ResponseWriter, status int, code string, err error) {
+	writeJSON(w, status, errorBody{Error: errorDetail{Code: code, Message: err.Error()}})
+}
+
+// ---------------------------------------------------------------------------
+// Request decoding
+// ---------------------------------------------------------------------------
+
+func decodeJSON(r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBodyBytes))
+	// Unknown fields are rejected so a typo like "consumer_id" fails loudly
+	// instead of silently sending an empty consumer.
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return fmt.Errorf("invalid JSON body: %w", err)
+	}
+	return nil
+}
+
+// decodeOptionalJSON is decodeJSON for endpoints where no body means
+// defaults. An absent body decodes to io.EOF, which is not an error here.
+func decodeOptionalJSON(r *http.Request, dst any) error {
+	if err := decodeJSON(r, dst); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+func parseWait(raw string) (time.Duration, error) {
+	if raw == "" {
+		return 0, nil
+	}
+
+	d, err := time.ParseDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("wait %q is not a duration (try 20s)", raw)
+	}
+	if d < 0 {
+		return 0, errors.New("wait must not be negative")
+	}
+	if d > MaxReceiveWait {
+		d = MaxReceiveWait
+	}
+	return d, nil
+}

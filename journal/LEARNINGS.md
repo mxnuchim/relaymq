@@ -125,3 +125,13 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** `Broker.CreateQueue` on a queue that already exists.
 **Learning:** Reconfiguring a live queue means mutating config that the owning goroutine is actively reading, and it raises a question with no obvious answer: what happens to messages already leased under the old timeout, or to a message on attempt 4 when the limit drops to 2? The safest default is for creation to be idempotent and never silently change a running queue's behaviour.
 **Rule going forward:** `CreateQueue` creates if missing and otherwise returns the existing config with `created=false`; M2's PUT maps that to 201 vs 200. Marked PROPOSED — Manuchim decides whether reconfiguration is wanted later. If it is, it needs an explicit path and a decision about in-flight messages.
+
+## 2026-12-01 00:27 WAT — [go] Don't set WriteTimeout on a server that long-polls
+**Context:** Hardening http.Server for the broker.
+**Learning:** `WriteTimeout` covers the whole period from the end of the request headers to the end of the response write, so it includes the time a long-polling receive spends parked waiting for a message. With `WriteTimeout: 15s` and `?wait=20s`, the connection dies before the handler can answer. `ReadHeaderTimeout` is the one that is safe to set: it only bounds how long a client may dawdle sending headers.
+**Rule going forward:** On this server set `ReadHeaderTimeout` and leave `WriteTimeout` unset. Long-poll duration is bounded by `httpapi.MaxReceiveWait` instead, which keeps the cap in the handler where it belongs.
+
+## 2026-12-01 00:27 WAT — [design] Refuse an unimplemented option, never ignore it
+**Context:** `delay_ms` and `dedupe_key` are part of the M2 publish shape but only work from M3.
+**Learning:** The tempting move is to accept and ignore them so the shape is "stable". But ignoring `delay_ms` means a caller who asked to hold a message back gets it delivered immediately, and nothing says so. That is a silent correctness bug in the caller's system, not in ours. A 501 with a clear message is honest and costs the caller one line.
+**Rule going forward:** An accepted-but-ignored field is a bug. Either implement it or refuse the request with 501 and say which field.

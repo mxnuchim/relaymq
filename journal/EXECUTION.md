@@ -133,3 +133,18 @@ Entry format:
 **Result:** All tests pass under `-race`, repeated with `-count=5`. The stress test settles 480 messages across 8 producers / 12 consumers with random nacks and abandonments: nothing lost, nothing acked twice, no message delivered more than maxAttempts times, and the event counts agree with the stats.
 **Files:** internal/broker/{actor,broker,broker_test}.go
 **Next:** M2 — the HTTP API on :7070.
+
+## 2026-12-01 00:27 WAT — M2 complete: the HTTP API
+**Goal:** Make the broker usable over HTTP, with no framework.
+**Steps:**
+1. internal/httpapi/server.go: routes with net/http's Go 1.22 method patterns (`"POST /v1/queues/{name}/messages"`), so a wrong method on a known path returns 405 for free. Handlers only decode, call the broker, and encode.
+2. Wire types are separate structs from the internal ones, so renaming a Go field can never change the JSON. Message bodies are `json.RawMessage`, so any JSON value round-trips unchanged — object, array, string, number, bool, null.
+3. One `writeError` maps sentinels to codes in a single place: ErrQueueNotFound → 404 queue_not_found, queue.ErrNotFound → 404 message_not_found, ErrWrongConsumer → 409 wrong_consumer, ErrNotLeased → 409 not_leased, ErrInvalidName/bad input → 400 invalid_request, ErrShutdown → 503 shutting_down. Unknown errors log and return a generic 500 rather than leaking internals.
+4. `DisallowUnknownFields` on request decoding, so `{"consumer_id":...}` fails loudly instead of acting on an empty consumer. 1 MiB body cap.
+5. Long-poll: `?wait=20s` parsed as a duration and capped at 60s (clamped, not rejected — a shorter wait is still correct). 204 on timeout, 200 with the delivery otherwise.
+6. cmd/relaymq: no args now starts the broker. `--addr` beats `RELAYMQ_ADDR` beats `:7070`. `signal.NotifyContext` handles SIGINT/SIGTERM; shutdown stops the HTTP server first and the queues second, so requests already in flight are not failed by a dead queue. No WriteTimeout on the server, deliberately — it would cut off a long-polling receive mid-wait.
+7. `delay_ms`, `dedupe_key` and the extend endpoint are part of the route table and request shape but return 501 until M3. Refusing is deliberate: silently ignoring a requested delay would deliver a message the caller asked to hold back.
+8. 23 httptest tests (38 with subtests) covering every endpoint, the full error mapping table, both long-poll paths, the late-ack-after-stolen-lease conflict, dead-lettering, and arbitrary JSON body round-tripping.
+**Result:** All tests pass under `-race`. Also smoke-tested the real binary: publish → long-poll receive → ack → 409 on a stale ack → queue listing, then a clean SIGTERM shutdown.
+**Files:** internal/httpapi/{server,server_test,testlog_test}.go, cmd/relaymq/main.go
+**Next:** M3 — delayed messages, retry backoff, dead-letter endpoints, lease extend, dedupe.

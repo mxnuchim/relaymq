@@ -1,58 +1,145 @@
-// Command relaymq is the RelayMQ command-line entry point.
+// Command relaymq is the RelayMQ broker and command-line entry point.
 //
-// Go concept — packages and commands: every Go file starts by declaring the
-// package it belongs to. The name "main" is special: it marks a package that
-// compiles into an executable rather than a library, and that executable starts
-// at func main(). A library package (like internal/queue) can be imported but
-// never run. The directory name (cmd/relaymq) decides the binary's name; the
-// package name inside it does not have to match.
+// Run with no arguments to start the broker. Pillar 1: one binary, zero
+// config, working in minutes.
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/mxnuchim/relaymq/internal/broker"
+	"github.com/mxnuchim/relaymq/internal/httpapi"
 )
 
-// version is the build's version string.
-//
-// Go concept — const: a compile-time constant, not a variable. It cannot be
-// reassigned anywhere, which is what we want for a version. Lowercase first
-// letter means unexported: visible inside this package only. Capitalisation IS
-// the visibility rule in Go — there is no `public`/`private` keyword.
 const version = "0.0.1-dev"
+
+// DefaultAddr is where the broker listens unless told otherwise.
+const DefaultAddr = ":7070"
+
+// shutdownGrace is how long in-flight requests get to finish before the
+// server is closed. Long-polls are capped below the grace period by
+// httpapi.MaxReceiveWait, so a parked consumer is released rather than cut off.
+const shutdownGrace = 10 * time.Second
 
 const usage = `relaymq — a local-first message broker for background jobs.
 
 Usage:
-  relaymq           start the broker (not implemented yet)
+  relaymq [flags]   start the broker
   relaymq version   print the version and exit
+
+Flags:
+  --addr string   address to listen on (default %q, env RELAYMQ_ADDR)
 `
 
 func main() {
-	// os.Args is a []string of the command line, where os.Args[0] is the path
-	// of the program itself. So the first real argument is os.Args[1].
-	//
-	// The brief says standard library only, so there is no CLI framework here.
-	// We also skip the stdlib `flag` package: `relaymq version` is a
-	// subcommand, not a flag like `-version`, and `flag` has no opinion about
-	// subcommands. A switch on os.Args is both shorter and clearer, and it
-	// leaves the door open for `relaymq serve --port 7070` later, where flag
-	// does earn its place.
-	args := os.Args[1:]
-
-	switch {
-	case len(args) == 0:
-		fmt.Println("broker not implemented yet")
-
-	case args[0] == "version":
+	// A subcommand is not a flag, so dispatch on the argument before handing
+	// the rest to the flag package.
+	if len(os.Args) > 1 && os.Args[1] == "version" {
 		fmt.Printf("relaymq %s\n", version)
-
-	default:
-		// Errors and usage go to stderr, not stdout, so that piping the real
-		// output of a command somewhere never swallows the error message.
-		fmt.Fprintf(os.Stderr, "relaymq: unknown command %q\n\n%s", args[0], usage)
-		// Exit code 2 is the long-standing Unix convention for "you used this
-		// command wrong", as opposed to 1 for "the command ran and failed".
-		os.Exit(2)
+		return
 	}
+
+	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(2)
+		}
+		fmt.Fprintf(os.Stderr, "relaymq: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	fs := flag.NewFlagSet("relaymq", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), usage, DefaultAddr)
+	}
+
+	// Precedence: flag beats environment beats default. The flag's own default
+	// is the env value, so an unset flag falls through to it automatically.
+	addr := fs.String("addr", envOr("RELAYMQ_ADDR", DefaultAddr), "address to listen on")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		fs.Usage()
+		return fmt.Errorf("unknown command %q", fs.Arg(0))
+	}
+
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	// signal.NotifyContext cancels ctx on the first SIGINT or SIGTERM and
+	// restores the default behaviour afterwards, so a second Ctrl-C kills the
+	// process even if a graceful shutdown is stuck.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	b := broker.New(ctx, broker.Options{})
+	api := httpapi.New(b, log)
+
+	srv := &http.Server{
+		Addr:    *addr,
+		Handler: api.Handler(),
+
+		// ReadHeaderTimeout guards against a client that opens a connection
+		// and never finishes its request. There is deliberately no
+		// WriteTimeout: it would cut off a long-polling receive mid-wait.
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	serveErr := make(chan error, 1)
+	go func() {
+		log.Info("relaymq listening", "addr", *addr, "version", version)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- err
+			return
+		}
+		serveErr <- nil
+	}()
+
+	select {
+	case err := <-serveErr:
+		if err != nil {
+			return fmt.Errorf("listen on %s: %w", *addr, err)
+		}
+		return nil
+
+	case <-ctx.Done():
+		log.Info("relaymq shutting down")
+	}
+
+	// Stop accepting connections and let in-flight requests drain, then stop
+	// the queues. In that order: a queue that stopped first would fail
+	// requests that were already being served.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	defer cancel()
+
+	var shutdownErr error
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		shutdownErr = fmt.Errorf("http shutdown: %w", err)
+	}
+	if err := b.Shutdown(shutdownCtx); err != nil && shutdownErr == nil {
+		shutdownErr = fmt.Errorf("broker shutdown: %w", err)
+	}
+
+	if shutdownErr != nil {
+		return shutdownErr
+	}
+	log.Info("relaymq stopped")
+	return nil
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }
