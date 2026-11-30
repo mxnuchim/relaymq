@@ -105,3 +105,23 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** Ack and Nack both validate a lease; Nack and ExpireLeases both decide requeue-vs-dead-letter.
 **Learning:** Those are two rules with two callers each. Written inline they would be four copies, and the dead-letter branch is exactly the kind of thing that drifts: a later change to Nack silently disagrees with ExpireLeases, and the tests pass because each is tested separately. `leaseHeldBy` and `endLease` make the rule exist once.
 **Rule going forward:** When two operations share a decision, extract it before writing the second copy. For this state machine specifically: any new operation that ends a lease calls `endLease`, and any new operation that needs a held lease calls `leaseHeldBy`.
+
+## 2026-12-01 00:23 WAT — [go] Broadcast to many waiters by closing a channel, not by sending
+**Context:** Waking every long-polling consumer when a message becomes available.
+**Learning:** A buffered `chan struct{}` with a non-blocking send wakes exactly one waiter and silently drops the signal when nobody is parked yet. Neither is what a long-poll needs: eight idle consumers must all re-check the queue, and a publish that arrives a microsecond before a consumer parks must not be lost. Closing a channel is the only broadcast primitive Go has — every receiver sees it, immediately and repeatedly. So the actor keeps a `ready chan struct{}`, closes it to signal, and replaces it with a fresh one for the next round. A tiny mutex guards the pointer swap only, never queue state.
+**Rule going forward:** For one-to-many wakeups use close-and-replace. Take the channel BEFORE the condition check, so a signal between check and wait is not lost. For one-to-one handoff a buffered send is fine.
+
+## 2026-12-01 00:23 WAT — [go] A select with a ready channel and a closed channel picks randomly
+**Context:** `actor.do` must refuse work once the actor is gone, not accept it.
+**Learning:** Go's select chooses uniformly at random among ready cases. With a buffered command channel and an already-closed `closed` channel, both are ready, so a shut-down broker would accept roughly half the work sent to it — and that work would never run. The fix is a non-blocking pre-check of `closed` with a `default`, before the real select.
+**Rule going forward:** When one select case must win, check it first in its own non-blocking select. Never rely on case order: select is random, not top-to-bottom.
+
+## 2026-12-01 00:23 WAT — [go] Give each goroutine its own rand.Rand
+**Context:** Consumers in the stress test choose randomly whether to ack, nack or abandon.
+**Learning:** math/rand's top-level functions are safe for concurrent use but share one global source, so the sequence a goroutine sees depends on scheduling and a failure cannot be reproduced. Sharing one `*rand.Rand` across goroutines is worse: it is not safe at all and the race detector flags it.
+**Rule going forward:** In concurrent tests, give each goroutine `rand.New(rand.NewSource(seed))` with a seed derived from its index. Reproducible, and race-free.
+
+## 2026-12-01 00:23 WAT — [design] PROPOSED: PUT on a queue is create-or-get, not reconfigure
+**Context:** `Broker.CreateQueue` on a queue that already exists.
+**Learning:** Reconfiguring a live queue means mutating config that the owning goroutine is actively reading, and it raises a question with no obvious answer: what happens to messages already leased under the old timeout, or to a message on attempt 4 when the limit drops to 2? The safest default is for creation to be idempotent and never silently change a running queue's behaviour.
+**Rule going forward:** `CreateQueue` creates if missing and otherwise returns the existing config with `created=false`; M2's PUT maps that to 201 vs 200. Marked PROPOSED — Manuchim decides whether reconfiguration is wanted later. If it is, it needs an explicit path and a decision about in-flight messages.

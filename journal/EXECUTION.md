@@ -120,3 +120,16 @@ Entry format:
 **Result:** All 30 tests / 43 including subtests pass under `-race`. gofmt clean, go vet clean.
 **Files:** internal/queue/{queue,event}.go, internal/queue/queue_test.go
 **Next:** M1b — wrap the queue in an owning goroutine (actor pattern), add a Broker for many named queues, a lease-expiry ticker, context shutdown, and a stress test.
+
+## 2026-12-01 00:23 WAT — M1b complete: concurrency via the actor pattern
+**Goal:** Make the queue safe under concurrent use without putting locks inside the state machine, add a Broker for many named queues, and prove it with a stress test.
+**Steps:**
+1. internal/broker/actor.go: one goroutine owns each queue. Every operation is a `command` carrying a closure to run plus its own `done` channel, so a reply can only reach the caller waiting for it. The closure design means the actor loop needs no case per operation and new operations don't touch the loop.
+2. The lease-expiry ticker lives on the same goroutine as the queue (default 1s, `Options.SweepInterval`), so expiry needs no extra synchronisation — it is just something the owner does between commands.
+3. Long-poll readiness: the actor holds a `ready` channel that is **closed and replaced** rather than sent on, so one signal wakes every parked consumer. The signal comes from the event stream — a `readinessSink` wraps the user's sink and fires on EventPublished, EventNacked and EventLeaseExpired, the three events that end with a message in StateReady. `ReceiveWait` takes the channel BEFORE checking the queue, which closes the lost-wakeup race.
+4. internal/broker/broker.go: `Broker` holds a map of name → actor guarded by its own RWMutex. Two levels of ownership — the mutex guards only which queues exist, never queue state, and is never held while waiting on an actor. Publish auto-creates a queue (Pillar 1).
+5. Shutdown cancels a derived context and waits for every actor goroutine to exit, so nothing is still running when it returns. It is idempotent, and parked consumers are released with ErrShutdown.
+6. Tests: 14 broker tests including the long-poll wake-on-publish, long-poll timeout, caller cancellation, the eight-consumers-one-message race (exactly one winner), ticker-driven expiry, shutdown with no leaked goroutines, and two stress tests.
+**Result:** All tests pass under `-race`, repeated with `-count=5`. The stress test settles 480 messages across 8 producers / 12 consumers with random nacks and abandonments: nothing lost, nothing acked twice, no message delivered more than maxAttempts times, and the event counts agree with the stats.
+**Files:** internal/broker/{actor,broker,broker_test}.go
+**Next:** M2 — the HTTP API on :7070.
