@@ -58,6 +58,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/ack", s.handleAck)
 	mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/nack", s.handleNack)
 	mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/extend", s.handleExtend)
+	mux.HandleFunc("GET /v1/queues/{name}/dead", s.handleListDead)
+	mux.HandleFunc("POST /v1/queues/{name}/dead/{id}/requeue", s.handleRequeueDead)
 
 	return mux
 }
@@ -79,13 +81,19 @@ type errorDetail struct {
 type queueConfigBody struct {
 	LeaseMS     int64 `json:"lease_ms"`
 	MaxAttempts int   `json:"max_attempts"`
+
+	// A negative value disables the feature; zero means "use the default".
+	BackoffBaseMS  int64 `json:"backoff_base_ms"`
+	BackoffMaxMS   int64 `json:"backoff_max_ms"`
+	DedupeWindowMS int64 `json:"dedupe_window_ms"`
 }
 
 type statsBody struct {
-	Ready  int `json:"ready"`
-	Leased int `json:"leased"`
-	Acked  int `json:"acked"`
-	Dead   int `json:"dead"`
+	Ready   int `json:"ready"`
+	Leased  int `json:"leased"`
+	Acked   int `json:"acked"`
+	Dead    int `json:"dead"`
+	Delayed int `json:"delayed"`
 }
 
 type queueBody struct {
@@ -97,16 +105,32 @@ type queueBody struct {
 type publishRequest struct {
 	Body json.RawMessage `json:"body"`
 
-	// DelayMS and DedupeKey are part of the published API shape but are not
-	// implemented until M3. Requests that set them are refused with 501 rather
-	// than silently ignored, because ignoring a requested delay would deliver
-	// a message the caller asked to hold back.
-	DelayMS   int64  `json:"delay_ms"`
+	// DelayMS holds the message back before it can be delivered.
+	DelayMS int64 `json:"delay_ms"`
+
+	// DedupeKey makes the publish idempotent for the queue's dedupe window.
 	DedupeKey string `json:"dedupe_key"`
 }
 
 type publishResponse struct {
 	ID queue.MessageID `json:"id"`
+
+	// Deduplicated is present only when it is true, so an ordinary publish
+	// response stays exactly {"id": n}.
+	Deduplicated bool `json:"deduplicated,omitempty"`
+}
+
+type extendResponse struct {
+	LeaseDeadline time.Time `json:"lease_deadline"`
+}
+
+type deadMessageBody struct {
+	ID        queue.MessageID `json:"id"`
+	Body      json.RawMessage `json:"body"`
+	Attempts  int             `json:"attempts"`
+	Cause     string          `json:"cause"`
+	DeadSince time.Time       `json:"dead_since"`
+	DedupeKey string          `json:"dedupe_key,omitempty"`
 }
 
 type deliveryBody struct {
@@ -159,10 +183,20 @@ func (s *Server) handlePutQueue(w http.ResponseWriter, r *http.Request) {
 		s.writeInvalid(w, r, "max_attempts must not be negative")
 		return
 	}
+	if req.BackoffMaxMS < 0 {
+		s.writeInvalid(w, r, "backoff_max_ms must not be negative")
+		return
+	}
 
 	cfg, created, err := s.broker.CreateQueue(name, broker.QueueConfig{
 		LeaseTimeout: time.Duration(req.LeaseMS) * time.Millisecond,
 		MaxAttempts:  req.MaxAttempts,
+
+		// backoff_base_ms and dedupe_window_ms pass through signed: a negative
+		// value is the documented way to switch the feature off.
+		BackoffBase:  time.Duration(req.BackoffBaseMS) * time.Millisecond,
+		BackoffMax:   time.Duration(req.BackoffMaxMS) * time.Millisecond,
+		DedupeWindow: time.Duration(req.DedupeWindowMS) * time.Millisecond,
 	})
 	if err != nil {
 		s.writeError(w, r, err)
@@ -210,21 +244,27 @@ func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
 		s.writeInvalid(w, r, `"body" is required`)
 		return
 	}
-	if req.DelayMS != 0 {
-		s.writeNotImplemented(w, r, "delay_ms is not implemented yet")
-		return
-	}
-	if req.DedupeKey != "" {
-		s.writeNotImplemented(w, r, "dedupe_key is not implemented yet")
+	if req.DelayMS < 0 {
+		s.writeInvalid(w, r, "delay_ms must not be negative")
 		return
 	}
 
-	id, err := s.broker.Publish(r.Context(), name, req.Body)
+	id, deduped, err := s.broker.PublishWith(r.Context(), name, req.Body, queue.PublishOptions{
+		Delay:     time.Duration(req.DelayMS) * time.Millisecond,
+		DedupeKey: req.DedupeKey,
+	})
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, publishResponse{ID: id})
+
+	// A deduplicated publish created nothing, so it is 200 (here is the
+	// existing message) rather than 201 (a message was created).
+	status := http.StatusCreated
+	if deduped {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, publishResponse{ID: id, Deduplicated: deduped})
 }
 
 func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request) {
@@ -269,14 +309,70 @@ func (s *Server) handleNack(w http.ResponseWriter, r *http.Request) {
 	s.settle(w, r, s.broker.Nack)
 }
 
+// handleExtend is the heartbeat: a handler that is still working says so, and
+// its lease is pushed out by another full lease timeout.
 func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request) {
-	// Routed in M2, implemented in M3. Returning 501 keeps the URL stable
-	// without pretending the heartbeat works.
-	if _, _, err := s.messageTarget(r); err != nil {
+	name, id, err := s.messageTarget(r)
+	if err != nil {
 		s.writeInvalid(w, r, err.Error())
 		return
 	}
-	s.writeNotImplemented(w, r, "lease extend is not implemented yet")
+
+	var req consumerRequest
+	if err := decodeJSON(r, &req); err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+	if req.Consumer == "" {
+		s.writeInvalid(w, r, `"consumer" is required`)
+		return
+	}
+
+	deadline, err := s.broker.Extend(r.Context(), name, id, req.Consumer)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	// 200 with the new deadline, not 204: the caller needs to know how long it
+	// has before the next heartbeat is due.
+	writeJSON(w, http.StatusOK, extendResponse{LeaseDeadline: deadline})
+}
+
+func (s *Server) handleListDead(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+
+	dead, err := s.broker.DeadMessages(r.Context(), name)
+	if err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+
+	out := make([]deadMessageBody, 0, len(dead))
+	for _, m := range dead {
+		out = append(out, deadMessageBody{
+			ID:        m.ID,
+			Body:      json.RawMessage(m.Body),
+			Attempts:  m.Attempts,
+			Cause:     m.Cause.String(),
+			DeadSince: m.DeadSince,
+			DedupeKey: m.DedupeKey,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": out})
+}
+
+func (s *Server) handleRequeueDead(w http.ResponseWriter, r *http.Request) {
+	name, id, err := s.messageTarget(r)
+	if err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+
+	if err := s.broker.RequeueDead(r.Context(), name, id); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // settle handles ack and nack, which differ only in which broker call they
@@ -328,14 +424,18 @@ func toQueueBody(snap broker.QueueSnapshot) queueBody {
 	return queueBody{
 		Name: snap.Name,
 		Config: queueConfigBody{
-			LeaseMS:     snap.Config.LeaseTimeout.Milliseconds(),
-			MaxAttempts: snap.Config.MaxAttempts,
+			LeaseMS:        snap.Config.LeaseTimeout.Milliseconds(),
+			MaxAttempts:    snap.Config.MaxAttempts,
+			BackoffBaseMS:  snap.Config.BackoffBase.Milliseconds(),
+			BackoffMaxMS:   snap.Config.BackoffMax.Milliseconds(),
+			DedupeWindowMS: snap.Config.DedupeWindow.Milliseconds(),
 		},
 		Stats: statsBody{
-			Ready:  snap.Stats.Ready,
-			Leased: snap.Stats.Leased,
-			Acked:  snap.Stats.Acked,
-			Dead:   snap.Stats.Dead,
+			Ready:   snap.Stats.Ready,
+			Leased:  snap.Stats.Leased,
+			Acked:   snap.Stats.Acked,
+			Dead:    snap.Stats.Dead,
+			Delayed: snap.Stats.Delayed,
 		},
 	}
 }
@@ -369,6 +469,11 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 
 	case errors.Is(err, queue.ErrNotLeased):
 		s.write(w, http.StatusConflict, "not_leased", err)
+
+	case errors.Is(err, queue.ErrNotDead):
+		// 409: the message exists, it just is not in a state that can be
+		// requeued.
+		s.write(w, http.StatusConflict, "not_dead", err)
 
 	case errors.Is(err, broker.ErrInvalidName):
 		s.write(w, http.StatusBadRequest, "invalid_request", err)

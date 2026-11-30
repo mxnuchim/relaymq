@@ -54,6 +54,13 @@ func (s *recordingSink) drain() []Event {
 
 // newTestQueue builds a queue with a controllable clock and a recording sink.
 // Passing 0 for leaseTimeout or maxAttempts means "use the default".
+//
+// Retry backoff is switched OFF here, so a nacked message goes straight back
+// to Ready. These tests are about which state a message ends up in and which
+// event that produces, not about retry timing; leaving the default 1s backoff
+// on would make every one of them also a test of the delay queue. Backoff has
+// its own tests (TestBackoff*, TestNackGoesToDelayed*) which assert the
+// default behaviour explicitly.
 func newTestQueue(t *testing.T, leaseTimeout time.Duration, maxAttempts int) (*Queue, *fakeClock, *recordingSink) {
 	// t.Helper() tells the testing package this function is a helper, so a
 	// failure reported here is blamed on the CALLER's line number, not on a
@@ -67,6 +74,7 @@ func newTestQueue(t *testing.T, leaseTimeout time.Duration, maxAttempts int) (*Q
 		MaxAttempts:  maxAttempts,
 		Clock:        clk,
 		Events:       sink,
+		BackoffBase:  -1, // negative disables backoff
 	})
 	return q, clk, sink
 }
@@ -163,6 +171,21 @@ func TestNewAppliesDefaults(t *testing.T) {
 	}
 	if q.cfg.Events == nil {
 		t.Error("Events is nil, want a no-op sink")
+	}
+	if q.cfg.BackoffBase != DefaultBackoffBase {
+		t.Errorf("BackoffBase = %v, want %v", q.cfg.BackoffBase, DefaultBackoffBase)
+	}
+	if q.cfg.BackoffMax != DefaultBackoffMax {
+		t.Errorf("BackoffMax = %v, want %v", q.cfg.BackoffMax, DefaultBackoffMax)
+	}
+	if q.cfg.DedupeWindow != DefaultDedupeWindow {
+		t.Errorf("DedupeWindow = %v, want %v", q.cfg.DedupeWindow, DefaultDedupeWindow)
+	}
+	if q.cfg.Jitter == nil {
+		t.Error("Jitter is nil, want full jitter")
+	}
+	if q.dedupe == nil {
+		t.Error("dedupe map is nil; writing to a nil map panics")
 	}
 	if q.messages == nil {
 		t.Error("messages map is nil; writing to a nil map panics")

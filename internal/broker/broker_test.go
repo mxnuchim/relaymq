@@ -494,6 +494,13 @@ func TestStressEveryMessageSettlesExactlyOnce(t *testing.T) {
 	if _, _, err := b.CreateQueue("stress", QueueConfig{
 		LeaseTimeout: leaseTimeout,
 		MaxAttempts:  maxAttempts,
+
+		// Backoff stays ON so the Delayed state is exercised under
+		// contention, but shrunk to milliseconds: the default 1s base would
+		// make this test spend most of its time asleep without testing
+		// anything more.
+		BackoffBase: 2 * time.Millisecond,
+		BackoffMax:  10 * time.Millisecond,
 	}); err != nil {
 		t.Fatalf("CreateQueue: %v", err)
 	}
@@ -611,7 +618,7 @@ func TestStressEveryMessageSettlesExactlyOnce(t *testing.T) {
 			t.Fatalf("Stats: %v", err)
 		}
 		final = stats
-		if stats.Ready == 0 && stats.Leased == 0 && stats.Acked+stats.Dead == totalMessages {
+		if stats.Ready == 0 && stats.Leased == 0 && stats.Delayed == 0 && stats.Acked+stats.Dead == totalMessages {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -626,8 +633,8 @@ func TestStressEveryMessageSettlesExactlyOnce(t *testing.T) {
 	}
 	final = stats
 
-	if final.Ready != 0 || final.Leased != 0 {
-		t.Errorf("messages still outstanding: %+v (nothing should remain Ready or Leased)", final)
+	if final.Ready != 0 || final.Leased != 0 || final.Delayed != 0 {
+		t.Errorf("messages still outstanding: %+v (nothing should remain Ready, Leased or Delayed)", final)
 	}
 	if total := final.Acked + final.Dead; total != totalMessages {
 		t.Errorf("accounted for %d messages (%d acked + %d dead), want %d: messages were lost or duplicated",
@@ -724,5 +731,226 @@ func TestStressManyQueuesInParallel(t *testing.T) {
 		if s.Stats.Ready != 0 || s.Stats.Leased != 0 || s.Stats.Dead != 0 {
 			t.Errorf("queue %q has leftovers: %+v", s.Name, s.Stats)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// M3 features through the broker
+// ---------------------------------------------------------------------------
+
+func TestBrokerPublishWithDelay(t *testing.T) {
+	b := newTestBroker(t, Options{SweepInterval: 10 * time.Millisecond})
+	ctx := context.Background()
+
+	id, deduped, err := b.PublishWith(ctx, "later", []byte("x"), queue.PublishOptions{Delay: 60 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("PublishWith: %v", err)
+	}
+	if deduped {
+		t.Error("deduped = true on a first publish")
+	}
+
+	stats, err := b.Stats(ctx, "later")
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.Delayed != 1 || stats.Ready != 0 {
+		t.Errorf("stats = %+v, want 1 delayed", stats)
+	}
+	if _, ok, err := b.Receive(ctx, "later", "c1"); err != nil || ok {
+		t.Errorf("a delayed message was delivered early: ok=%v err=%v", ok, err)
+	}
+
+	// The actor's own ticker must promote it without anyone asking.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		d, ok, err := b.Receive(ctx, "later", "c1")
+		if err != nil {
+			t.Fatalf("Receive: %v", err)
+		}
+		if ok {
+			if d.ID != id {
+				t.Errorf("received %d, want %d", d.ID, id)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the delayed message was never promoted by the ticker")
+}
+
+func TestBrokerDedupe(t *testing.T) {
+	b := newTestBroker(t, Options{})
+	ctx := context.Background()
+
+	first, deduped, err := b.PublishWith(ctx, "orders", []byte("charge"), queue.PublishOptions{DedupeKey: "order-1"})
+	if err != nil || deduped {
+		t.Fatalf("first publish: deduped=%v err=%v", deduped, err)
+	}
+
+	second, deduped, err := b.PublishWith(ctx, "orders", []byte("charge again"), queue.PublishOptions{DedupeKey: "order-1"})
+	if err != nil {
+		t.Fatalf("second publish: %v", err)
+	}
+	if !deduped {
+		t.Error("second publish with the same key was not deduped")
+	}
+	if second != first {
+		t.Errorf("deduped id = %d, want the original %d", second, first)
+	}
+
+	stats, err := b.Stats(ctx, "orders")
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.Ready != 1 {
+		t.Errorf("stats = %+v, want exactly 1 message enqueued", stats)
+	}
+}
+
+func TestBrokerExtend(t *testing.T) {
+	b := newTestBroker(t, Options{SweepInterval: 10 * time.Millisecond})
+	ctx := context.Background()
+
+	if _, _, err := b.CreateQueue("jobs", QueueConfig{LeaseTimeout: time.Second, MaxAttempts: 5}); err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+	id, err := b.Publish(ctx, "jobs", []byte("long"))
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	d, ok, err := b.Receive(ctx, "jobs", "c1")
+	if err != nil || !ok {
+		t.Fatalf("Receive: ok=%v err=%v", ok, err)
+	}
+
+	deadline, err := b.Extend(ctx, "jobs", id, "c1")
+	if err != nil {
+		t.Fatalf("Extend: %v", err)
+	}
+	if !deadline.After(d.LeaseDeadline) {
+		t.Errorf("new deadline %v is not after the old one %v", deadline, d.LeaseDeadline)
+	}
+
+	if _, err := b.Extend(ctx, "jobs", id, "someone-else"); !errors.Is(err, queue.ErrWrongConsumer) {
+		t.Errorf("Extend by the wrong consumer = %v, want ErrWrongConsumer", err)
+	}
+	if _, err := b.Extend(ctx, "nope", id, "c1"); !errors.Is(err, ErrQueueNotFound) {
+		t.Errorf("Extend on an unknown queue = %v, want ErrQueueNotFound", err)
+	}
+}
+
+func TestBrokerDeadLetterListAndRequeue(t *testing.T) {
+	b := newTestBroker(t, Options{SweepInterval: 10 * time.Millisecond})
+	ctx := context.Background()
+
+	if _, _, err := b.CreateQueue("poison", QueueConfig{
+		LeaseTimeout: time.Minute,
+		MaxAttempts:  1,
+		BackoffBase:  -1,
+	}); err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+
+	id, err := b.Publish(ctx, "poison", []byte("bad"))
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if _, ok, err := b.Receive(ctx, "poison", "c1"); err != nil || !ok {
+		t.Fatalf("Receive: ok=%v err=%v", ok, err)
+	}
+	if err := b.Nack(ctx, "poison", id, "c1"); err != nil {
+		t.Fatalf("Nack: %v", err)
+	}
+
+	dead, err := b.DeadMessages(ctx, "poison")
+	if err != nil {
+		t.Fatalf("DeadMessages: %v", err)
+	}
+	if len(dead) != 1 || dead[0].ID != id {
+		t.Fatalf("dead = %+v, want just message %d", dead, id)
+	}
+	if dead[0].Cause != queue.CauseNack {
+		t.Errorf("cause = %s, want nack", dead[0].Cause)
+	}
+
+	if err := b.RequeueDead(ctx, "poison", id); err != nil {
+		t.Fatalf("RequeueDead: %v", err)
+	}
+	stats, err := b.Stats(ctx, "poison")
+	if err != nil {
+		t.Fatalf("Stats: %v", err)
+	}
+	if stats.Ready != 1 || stats.Dead != 0 {
+		t.Errorf("stats = %+v, want the message back in ready", stats)
+	}
+
+	// Requeueing a live message is refused.
+	if err := b.RequeueDead(ctx, "poison", id); !errors.Is(err, queue.ErrNotDead) {
+		t.Errorf("RequeueDead on a ready message = %v, want ErrNotDead", err)
+	}
+}
+
+func TestBrokerBackoffConfigDisabledSurvivesResolution(t *testing.T) {
+	// A negative value means "disabled" and must not be treated as unset and
+	// replaced by the default.
+	b := newTestBroker(t, Options{})
+
+	cfg, _, err := b.CreateQueue("nobackoff", QueueConfig{BackoffBase: -1, DedupeWindow: -1})
+	if err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+	if cfg.BackoffBase >= 0 {
+		t.Errorf("BackoffBase = %v, want the negative value preserved", cfg.BackoffBase)
+	}
+	if cfg.DedupeWindow >= 0 {
+		t.Errorf("DedupeWindow = %v, want the negative value preserved", cfg.DedupeWindow)
+	}
+
+	// And a nack really does come straight back.
+	ctx := context.Background()
+	id, err := b.Publish(ctx, "nobackoff", []byte("x"))
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if _, ok, err := b.Receive(ctx, "nobackoff", "c1"); err != nil || !ok {
+		t.Fatalf("Receive: ok=%v err=%v", ok, err)
+	}
+	if err := b.Nack(ctx, "nobackoff", id, "c1"); err != nil {
+		t.Fatalf("Nack: %v", err)
+	}
+	if _, ok, err := b.Receive(ctx, "nobackoff", "c2"); err != nil || !ok {
+		t.Errorf("with backoff disabled the message should be immediately available: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestBrokerSweepReportsAllWork(t *testing.T) {
+	b := newTestBroker(t, Options{SweepInterval: time.Hour}) // never fires on its own
+	ctx := context.Background()
+
+	if _, _, err := b.CreateQueue("mixed", QueueConfig{LeaseTimeout: 10 * time.Millisecond, MaxAttempts: 5}); err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+	if _, _, err := b.PublishWith(ctx, "mixed", []byte("delayed"), queue.PublishOptions{Delay: 10 * time.Millisecond}); err != nil {
+		t.Fatalf("PublishWith: %v", err)
+	}
+	if _, err := b.Publish(ctx, "mixed", []byte("abandoned")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	if _, ok, err := b.Receive(ctx, "mixed", "c1"); err != nil || !ok {
+		t.Fatalf("Receive: ok=%v err=%v", ok, err)
+	}
+
+	time.Sleep(60 * time.Millisecond)
+
+	res, err := b.Sweep(ctx, "mixed")
+	if err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if res.Promoted != 1 {
+		t.Errorf("Promoted = %d, want 1", res.Promoted)
+	}
+	if res.LeasesExpired != 1 {
+		t.Errorf("LeasesExpired = %d, want 1", res.LeasesExpired)
 	}
 }

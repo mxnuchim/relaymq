@@ -13,7 +13,11 @@ import (
 	"time"
 
 	"github.com/mxnuchim/relaymq/internal/broker"
+	"github.com/mxnuchim/relaymq/internal/queue"
 )
+
+// queueID converts a decoded JSON id for comparison against the wire type.
+func queueID(id int64) queue.MessageID { return queue.MessageID(id) }
 
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
@@ -331,8 +335,7 @@ func TestPublishRejectsBadRequests(t *testing.T) {
 		{"missing body field", `{}`, http.StatusBadRequest, "invalid_request"},
 		{"malformed json", `{"body":`, http.StatusBadRequest, "invalid_request"},
 		{"unknown field", `{"body":1,"nope":2}`, http.StatusBadRequest, "invalid_request"},
-		{"delay not implemented", `{"body":1,"delay_ms":1000}`, http.StatusNotImplemented, "not_implemented"},
-		{"dedupe not implemented", `{"body":1,"dedupe_key":"k"}`, http.StatusNotImplemented, "not_implemented"},
+		{"negative delay", `{"body":1,"delay_ms":-5}`, http.StatusBadRequest, "invalid_request"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -367,7 +370,9 @@ func TestReceiveReturns204WhenEmpty(t *testing.T) {
 func TestReceiveReportsAttemptAndDeadline(t *testing.T) {
 	srv := newTestServer(t)
 
-	if status, _ := do(t, srv, "PUT", "/v1/queues/jobs", `{"lease_ms":5000,"max_attempts":5}`); status != http.StatusCreated {
+	// Backoff off: this test is about the attempt count and the deadline, so
+	// a redelivery should be immediate. Backoff has its own tests below.
+	if status, _ := do(t, srv, "PUT", "/v1/queues/jobs", `{"lease_ms":5000,"max_attempts":5,"backoff_base_ms":-1}`); status != http.StatusCreated {
 		t.Fatal("PUT failed")
 	}
 	id := publish(t, srv, "jobs", `"work"`)
@@ -530,7 +535,10 @@ func TestAckCompletesMessage(t *testing.T) {
 	}
 }
 
-func TestNackRequeuesMessage(t *testing.T) {
+// TestNackPutsMessageIntoBackoff is the default behaviour: a nacked message
+// waits out a retry delay rather than being handed straight back, so a failing
+// dependency gets time to recover.
+func TestNackPutsMessageIntoBackoff(t *testing.T) {
 	srv := newTestServer(t)
 	publish(t, srv, "jobs", `1`)
 	receive(t, srv, "jobs", "c1", "")
@@ -543,9 +551,63 @@ func TestNackRequeuesMessage(t *testing.T) {
 	_, raw = do(t, srv, "GET", "/v1/queues/jobs", "")
 	var q queueBody
 	decodeInto(t, raw, &q)
-	if q.Stats.Ready != 1 {
-		t.Errorf("stats = %+v, want the message back in ready", q.Stats)
+	if q.Stats.Delayed != 1 || q.Stats.Ready != 0 {
+		t.Errorf("stats = %+v, want the message delayed in backoff", q.Stats)
 	}
+
+	// And it is not deliverable while it waits.
+	if d := receive(t, srv, "jobs", "c2", ""); d != nil {
+		t.Errorf("a message in backoff was delivered: %+v", d)
+	}
+}
+
+func TestNackWithBackoffDisabledRequeuesImmediately(t *testing.T) {
+	srv := newTestServer(t)
+	if status, _ := do(t, srv, "PUT", "/v1/queues/jobs", `{"backoff_base_ms":-1}`); status != http.StatusCreated {
+		t.Fatal("PUT failed")
+	}
+	publish(t, srv, "jobs", `1`)
+	receive(t, srv, "jobs", "c1", "")
+
+	if status, raw := do(t, srv, "POST", "/v1/queues/jobs/messages/1/nack", `{"consumer":"c1"}`); status != http.StatusNoContent {
+		t.Fatalf("nack status = %d (body %s)", status, raw)
+	}
+
+	_, raw := do(t, srv, "GET", "/v1/queues/jobs", "")
+	var q queueBody
+	decodeInto(t, raw, &q)
+	if q.Stats.Ready != 1 {
+		t.Errorf("stats = %+v, want the message straight back in ready", q.Stats)
+	}
+	if d := receive(t, srv, "jobs", "c2", ""); d == nil {
+		t.Error("the requeued message was not deliverable")
+	}
+}
+
+func TestBackoffElapsesAndMessageComesBack(t *testing.T) {
+	srv := newTestServer(t)
+	// A tiny backoff so the test does not sit out the 1s default.
+	if status, _ := do(t, srv, "PUT", "/v1/queues/jobs", `{"backoff_base_ms":20,"backoff_max_ms":20}`); status != http.StatusCreated {
+		t.Fatal("PUT failed")
+	}
+	publish(t, srv, "jobs", `1`)
+	receive(t, srv, "jobs", "c1", "")
+	if status, _ := do(t, srv, "POST", "/v1/queues/jobs/messages/1/nack", `{"consumer":"c1"}`); status != http.StatusNoContent {
+		t.Fatal("nack failed")
+	}
+
+	// The broker's own sweep must promote it without anyone asking.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if d := receive(t, srv, "jobs", "c2", ""); d != nil {
+			if d.Attempt != 2 {
+				t.Errorf("attempt = %d, want 2", d.Attempt)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the message never came back after its backoff elapsed")
 }
 
 // TestAckErrorsMapToStatusCodes is the mapping the API contract promises.
@@ -692,7 +754,7 @@ func TestLateAckAfterLeaseStolenConflicts(t *testing.T) {
 func TestDeadLetteringThroughTheAPI(t *testing.T) {
 	srv := newTestServer(t)
 
-	if status, _ := do(t, srv, "PUT", "/v1/queues/poison", `{"lease_ms":5000,"max_attempts":2}`); status != http.StatusCreated {
+	if status, _ := do(t, srv, "PUT", "/v1/queues/poison", `{"lease_ms":5000,"max_attempts":2,"backoff_base_ms":-1}`); status != http.StatusCreated {
 		t.Fatal("PUT failed")
 	}
 	publish(t, srv, "poison", `"bad job"`)
@@ -723,16 +785,349 @@ func TestDeadLetteringThroughTheAPI(t *testing.T) {
 	}
 }
 
-func TestExtendIsRoutedButNotImplemented(t *testing.T) {
+func TestExtendPushesTheDeadlineOut(t *testing.T) {
 	srv := newTestServer(t)
+	if status, _ := do(t, srv, "PUT", "/v1/queues/jobs", `{"lease_ms":30000,"max_attempts":5}`); status != http.StatusCreated {
+		t.Fatal("PUT failed")
+	}
 	publish(t, srv, "jobs", `1`)
-	receive(t, srv, "jobs", "c1", "")
+	d := receive(t, srv, "jobs", "c1", "")
+	if d == nil {
+		t.Fatal("receive returned 204")
+	}
 
 	status, raw := do(t, srv, "POST", "/v1/queues/jobs/messages/1/extend", `{"consumer":"c1"}`)
-	if status != http.StatusNotImplemented {
-		t.Fatalf("status = %d, want 501 (body %s)", status, raw)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, raw)
 	}
-	assertErrorCode(t, raw, "not_implemented")
+	var out extendResponse
+	decodeInto(t, raw, &out)
+	if !out.LeaseDeadline.After(d.LeaseDeadline) {
+		t.Errorf("new deadline %v is not after the original %v", out.LeaseDeadline, d.LeaseDeadline)
+	}
+}
+
+func TestExtendErrorsMapToStatusCodes(t *testing.T) {
+	tests := []struct {
+		name       string
+		setup      func(t *testing.T, srv *httptest.Server)
+		path, body string
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "unknown queue",
+			setup:      func(t *testing.T, srv *httptest.Server) {},
+			path:       "/v1/queues/ghost/messages/1/extend",
+			body:       `{"consumer":"c1"}`,
+			wantStatus: http.StatusNotFound,
+			wantCode:   "queue_not_found",
+		},
+		{
+			name:       "not leased",
+			setup:      func(t *testing.T, srv *httptest.Server) { publish(t, srv, "jobs", `1`) },
+			path:       "/v1/queues/jobs/messages/1/extend",
+			body:       `{"consumer":"c1"}`,
+			wantStatus: http.StatusConflict,
+			wantCode:   "not_leased",
+		},
+		{
+			name: "wrong consumer",
+			setup: func(t *testing.T, srv *httptest.Server) {
+				publish(t, srv, "jobs", `1`)
+				receive(t, srv, "jobs", "c1", "")
+			},
+			path:       "/v1/queues/jobs/messages/1/extend",
+			body:       `{"consumer":"intruder"}`,
+			wantStatus: http.StatusConflict,
+			wantCode:   "wrong_consumer",
+		},
+		{
+			name: "missing consumer",
+			setup: func(t *testing.T, srv *httptest.Server) {
+				publish(t, srv, "jobs", `1`)
+				receive(t, srv, "jobs", "c1", "")
+			},
+			path:       "/v1/queues/jobs/messages/1/extend",
+			body:       `{}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "invalid_request",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTestServer(t)
+			tc.setup(t, srv)
+			status, raw := do(t, srv, "POST", tc.path, tc.body)
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", status, tc.wantStatus, raw)
+			}
+			assertErrorCode(t, raw, tc.wantCode)
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Delay and dedupe
+// ---------------------------------------------------------------------------
+
+func TestPublishWithDelayIsNotImmediatelyDeliverable(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, raw := do(t, srv, "POST", "/v1/queues/later/messages", `{"body":"soon","delay_ms":40}`)
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d, want 201 (body %s)", status, raw)
+	}
+
+	_, raw = do(t, srv, "GET", "/v1/queues/later", "")
+	var q queueBody
+	decodeInto(t, raw, &q)
+	if q.Stats.Delayed != 1 || q.Stats.Ready != 0 {
+		t.Errorf("stats = %+v, want 1 delayed", q.Stats)
+	}
+	if d := receive(t, srv, "later", "c1", ""); d != nil {
+		t.Errorf("a delayed message was delivered early: %+v", d)
+	}
+
+	// It becomes available once the delay elapses.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if d := receive(t, srv, "later", "c1", ""); d != nil {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the delayed message was never promoted")
+}
+
+func TestDedupeReturnsTheOriginalID(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, raw := do(t, srv, "POST", "/v1/queues/orders/messages", `{"body":{"charge":1},"dedupe_key":"order-7"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("first publish status = %d, want 201 (body %s)", status, raw)
+	}
+	var first publishResponse
+	decodeInto(t, raw, &first)
+	if first.Deduplicated {
+		t.Error("first publish reported deduplicated")
+	}
+
+	// The same key again: 200 (nothing created) with the original id.
+	status, raw = do(t, srv, "POST", "/v1/queues/orders/messages", `{"body":{"charge":1},"dedupe_key":"order-7"}`)
+	if status != http.StatusOK {
+		t.Fatalf("second publish status = %d, want 200 (body %s)", status, raw)
+	}
+	var second publishResponse
+	decodeInto(t, raw, &second)
+	if !second.Deduplicated {
+		t.Error("second publish was not reported as deduplicated")
+	}
+	if second.ID != first.ID {
+		t.Errorf("id = %d, want the original %d", second.ID, first.ID)
+	}
+
+	_, raw = do(t, srv, "GET", "/v1/queues/orders", "")
+	var q queueBody
+	decodeInto(t, raw, &q)
+	if q.Stats.Ready != 1 {
+		t.Errorf("stats = %+v, want exactly one message enqueued", q.Stats)
+	}
+}
+
+func TestOrdinaryPublishResponseHasNoDeduplicatedField(t *testing.T) {
+	srv := newTestServer(t)
+
+	_, raw := do(t, srv, "POST", "/v1/queues/jobs/messages", `{"body":1}`)
+	if bytes.Contains(raw, []byte("deduplicated")) {
+		t.Errorf("response = %s, want just an id", raw)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Dead-letter endpoints
+// ---------------------------------------------------------------------------
+
+// killViaAPI drives a message to dead through the API and returns its id.
+func killViaAPI(t *testing.T, srv *httptest.Server, qname, body string, maxAttempts int) int64 {
+	t.Helper()
+
+	id := publish(t, srv, qname, body)
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		d := receive(t, srv, qname, "killer", "")
+		if d == nil {
+			t.Fatalf("%s attempt %d: nothing to receive", body, attempt)
+		}
+		path := fmt.Sprintf("/v1/queues/%s/messages/%d/nack", qname, d.ID)
+		if status, raw := do(t, srv, "POST", path, `{"consumer":"killer"}`); status != http.StatusNoContent {
+			t.Fatalf("%s nack %d: status %d (body %s)", body, attempt, status, raw)
+		}
+	}
+	return id
+}
+
+func TestListDeadMessages(t *testing.T) {
+	srv := newTestServer(t)
+	if status, _ := do(t, srv, "PUT", "/v1/queues/poison", `{"max_attempts":1,"backoff_base_ms":-1}`); status != http.StatusCreated {
+		t.Fatal("PUT failed")
+	}
+
+	// Empty to begin with, and an array rather than null.
+	status, raw := do(t, srv, "GET", "/v1/queues/poison/dead", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, raw)
+	}
+	if !bytes.Contains(raw, []byte(`"messages":[]`)) {
+		t.Errorf("empty listing = %s, want an empty array", raw)
+	}
+
+	first := killViaAPI(t, srv, "poison", `{"job":"a"}`, 1)
+	second := killViaAPI(t, srv, "poison", `{"job":"b"}`, 1)
+	publish(t, srv, "poison", `{"job":"alive"}`)
+
+	status, raw = do(t, srv, "GET", "/v1/queues/poison/dead", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, raw)
+	}
+	var listing struct {
+		Messages []deadMessageBody `json:"messages"`
+	}
+	decodeInto(t, raw, &listing)
+	if len(listing.Messages) != 2 {
+		t.Fatalf("listed %d dead messages, want 2 (body %s)", len(listing.Messages), raw)
+	}
+	if listing.Messages[0].ID != queueID(first) || listing.Messages[1].ID != queueID(second) {
+		t.Errorf("ids = %d, %d; want %d, %d", listing.Messages[0].ID, listing.Messages[1].ID, first, second)
+	}
+	for _, m := range listing.Messages {
+		if m.Cause != "nack" {
+			t.Errorf("message %d cause = %q, want %q", m.ID, m.Cause, "nack")
+		}
+		if m.Attempts != 1 {
+			t.Errorf("message %d attempts = %d, want 1", m.ID, m.Attempts)
+		}
+		if m.DeadSince.IsZero() {
+			t.Errorf("message %d has no dead_since", m.ID)
+		}
+	}
+	if !bytes.Contains(listing.Messages[0].Body, []byte(`"a"`)) {
+		t.Errorf("body = %s, want the original payload", listing.Messages[0].Body)
+	}
+}
+
+func TestListDeadOnUnknownQueue(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, raw := do(t, srv, "GET", "/v1/queues/ghost/dead", "")
+	if status != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body %s)", status, raw)
+	}
+	assertErrorCode(t, raw, "queue_not_found")
+}
+
+func TestRequeueDeadMessage(t *testing.T) {
+	srv := newTestServer(t)
+	if status, _ := do(t, srv, "PUT", "/v1/queues/poison", `{"max_attempts":1,"backoff_base_ms":-1}`); status != http.StatusCreated {
+		t.Fatal("PUT failed")
+	}
+	id := killViaAPI(t, srv, "poison", `{"job":"retry me"}`, 1)
+
+	path := fmt.Sprintf("/v1/queues/poison/dead/%d/requeue", id)
+	status, raw := do(t, srv, "POST", path, "")
+	if status != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204 (body %s)", status, raw)
+	}
+
+	_, raw = do(t, srv, "GET", "/v1/queues/poison", "")
+	var q queueBody
+	decodeInto(t, raw, &q)
+	if q.Stats.Ready != 1 || q.Stats.Dead != 0 {
+		t.Errorf("stats = %+v, want the message back in ready", q.Stats)
+	}
+
+	// It is deliverable again, with a fresh attempt count.
+	d := receive(t, srv, "poison", "c1", "")
+	if d == nil {
+		t.Fatal("the requeued message was not deliverable")
+	}
+	if d.Attempt != 1 {
+		t.Errorf("attempt = %d, want 1 after the requeue reset the count", d.Attempt)
+	}
+
+	// The dead listing is empty again.
+	_, raw = do(t, srv, "GET", "/v1/queues/poison/dead", "")
+	if !bytes.Contains(raw, []byte(`"messages":[]`)) {
+		t.Errorf("dead listing = %s, want it empty", raw)
+	}
+}
+
+func TestRequeueErrorsMapToStatusCodes(t *testing.T) {
+	tests := []struct {
+		name       string
+		setup      func(t *testing.T, srv *httptest.Server)
+		path       string
+		wantStatus int
+		wantCode   string
+	}{
+		{
+			name:       "unknown queue",
+			setup:      func(t *testing.T, srv *httptest.Server) {},
+			path:       "/v1/queues/ghost/dead/1/requeue",
+			wantStatus: http.StatusNotFound,
+			wantCode:   "queue_not_found",
+		},
+		{
+			name:       "unknown message",
+			setup:      func(t *testing.T, srv *httptest.Server) { publish(t, srv, "jobs", `1`) },
+			path:       "/v1/queues/jobs/dead/999/requeue",
+			wantStatus: http.StatusNotFound,
+			wantCode:   "message_not_found",
+		},
+		{
+			name:       "message is not dead",
+			setup:      func(t *testing.T, srv *httptest.Server) { publish(t, srv, "jobs", `1`) },
+			path:       "/v1/queues/jobs/dead/1/requeue",
+			wantStatus: http.StatusConflict,
+			wantCode:   "not_dead",
+		},
+		{
+			name:       "non-numeric id",
+			setup:      func(t *testing.T, srv *httptest.Server) { publish(t, srv, "jobs", `1`) },
+			path:       "/v1/queues/jobs/dead/abc/requeue",
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "invalid_request",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newTestServer(t)
+			tc.setup(t, srv)
+			status, raw := do(t, srv, "POST", tc.path, "")
+			if status != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body %s)", status, tc.wantStatus, raw)
+			}
+			assertErrorCode(t, raw, tc.wantCode)
+		})
+	}
+}
+
+func TestQueueConfigReportsBackoffAndDedupe(t *testing.T) {
+	srv := newTestServer(t)
+
+	status, raw := do(t, srv, "PUT", "/v1/queues/tuned",
+		`{"lease_ms":1000,"max_attempts":4,"backoff_base_ms":250,"backoff_max_ms":9000,"dedupe_window_ms":60000}`)
+	if status != http.StatusCreated {
+		t.Fatalf("status = %d, want 201 (body %s)", status, raw)
+	}
+
+	var q queueBody
+	decodeInto(t, raw, &q)
+	want := queueConfigBody{LeaseMS: 1000, MaxAttempts: 4, BackoffBaseMS: 250, BackoffMaxMS: 9000, DedupeWindowMS: 60000}
+	if q.Config != want {
+		t.Errorf("config = %+v, want %+v", q.Config, want)
+	}
 }
 
 // ---------------------------------------------------------------------------

@@ -21,6 +21,17 @@ var ErrQueueNotFound = errors.New("relaymq: queue not found")
 type QueueConfig struct {
 	LeaseTimeout time.Duration
 	MaxAttempts  int
+
+	// BackoffBase is the delay before a second delivery attempt, doubling per
+	// attempt up to BackoffMax. Negative disables backoff.
+	BackoffBase time.Duration
+
+	// BackoffMax caps the retry delay.
+	BackoffMax time.Duration
+
+	// DedupeWindow is how long a publish dedupe key is remembered. Negative
+	// disables deduplication.
+	DedupeWindow time.Duration
 }
 
 // QueueSnapshot is one queue's reportable state.
@@ -145,11 +156,20 @@ func (b *Broker) startQueue(name string, cfg QueueConfig) *actor {
 	resolved := QueueConfig{
 		LeaseTimeout: firstDuration(cfg.LeaseTimeout, b.opts.Defaults.LeaseTimeout, queue.DefaultLeaseTimeout),
 		MaxAttempts:  firstInt(cfg.MaxAttempts, b.opts.Defaults.MaxAttempts, queue.DefaultMaxAttempts),
+
+		// A negative value means "disabled" and must survive resolution, so
+		// these use firstSignedDuration, which only treats zero as unset.
+		BackoffBase:  firstSignedDuration(cfg.BackoffBase, b.opts.Defaults.BackoffBase, queue.DefaultBackoffBase),
+		BackoffMax:   firstDuration(cfg.BackoffMax, b.opts.Defaults.BackoffMax, queue.DefaultBackoffMax),
+		DedupeWindow: firstSignedDuration(cfg.DedupeWindow, b.opts.Defaults.DedupeWindow, queue.DefaultDedupeWindow),
 	}
 
 	a := newActor(b.ctx, name, queue.Config{
 		LeaseTimeout: resolved.LeaseTimeout,
 		MaxAttempts:  resolved.MaxAttempts,
+		BackoffBase:  resolved.BackoffBase,
+		BackoffMax:   resolved.BackoffMax,
+		DedupeWindow: resolved.DedupeWindow,
 		Clock:        b.opts.Clock,
 		Events:       nil, // newActor wraps b.opts.Events for readiness signals
 	}, b.opts.SweepInterval, b.opts.Events)
@@ -279,6 +299,89 @@ func (b *Broker) ReceiveWait(ctx context.Context, name, consumerID string, wait 
 	}
 }
 
+// PublishWith is Publish with a delay and/or a dedupe key. It reports whether
+// the publish was deduplicated, in which case the returned ID is the message
+// the key already refers to and nothing was enqueued.
+func (b *Broker) PublishWith(ctx context.Context, name string, body []byte, opts queue.PublishOptions) (queue.MessageID, bool, error) {
+	a, err := b.queueFor(name, true)
+	if err != nil {
+		return 0, false, err
+	}
+
+	var (
+		id      queue.MessageID
+		deduped bool
+	)
+	if err := a.do(ctx, func(q *queue.Queue) {
+		id, deduped = q.PublishWith(body, opts)
+	}); err != nil {
+		return 0, false, err
+	}
+	return id, deduped, nil
+}
+
+// Extend pushes a leased message's deadline out by a full lease timeout and
+// returns the new deadline.
+func (b *Broker) Extend(ctx context.Context, name string, id queue.MessageID, consumerID string) (time.Time, error) {
+	a, err := b.queueFor(name, false)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	var (
+		deadline time.Time
+		opErr    error
+	)
+	if err := a.do(ctx, func(q *queue.Queue) {
+		deadline, opErr = q.Extend(id, consumerID)
+	}); err != nil {
+		return time.Time{}, err
+	}
+	return deadline, opErr
+}
+
+// DeadMessages lists a queue's dead-lettered messages, oldest first.
+func (b *Broker) DeadMessages(ctx context.Context, name string) ([]queue.DeadMessage, error) {
+	a, err := b.queueFor(name, false)
+	if err != nil {
+		return nil, err
+	}
+
+	var out []queue.DeadMessage
+	if err := a.do(ctx, func(q *queue.Queue) {
+		out = q.DeadMessages()
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RequeueDead sends a dead-lettered message back to Ready with a fresh attempt
+// count.
+func (b *Broker) RequeueDead(ctx context.Context, name string, id queue.MessageID) error {
+	return b.onQueue(ctx, name, func(q *queue.Queue) error {
+		return q.RequeueDead(id)
+	})
+}
+
+// Sweep runs one maintenance pass on a queue: promote delayed messages,
+// reclaim expired leases, prune stale dedupe keys. The actor does this on a
+// ticker; this exists so tests can sweep deterministically.
+func (b *Broker) Sweep(ctx context.Context, name string) (queue.SweepResult, error) {
+	a, err := b.queueFor(name, false)
+	if err != nil {
+		return queue.SweepResult{}, err
+	}
+
+	var res queue.SweepResult
+	if err := a.do(ctx, func(q *queue.Queue) {
+		res = q.Sweep()
+	}); err != nil {
+		return queue.SweepResult{}, err
+	}
+	return res, nil
+}
+
 // Ack marks a leased message done.
 func (b *Broker) Ack(ctx context.Context, name string, id queue.MessageID, consumerID string) error {
 	return b.onQueue(ctx, name, func(q *queue.Queue) error {
@@ -397,6 +500,17 @@ func (discardSink) Emit(queue.Event) {}
 func firstDuration(values ...time.Duration) time.Duration {
 	for _, v := range values {
 		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+// firstSignedDuration returns the first value that is not zero, so that a
+// deliberate negative ("disabled") is not mistaken for "unset".
+func firstSignedDuration(values ...time.Duration) time.Duration {
+	for _, v := range values {
+		if v != 0 {
 			return v
 		}
 	}

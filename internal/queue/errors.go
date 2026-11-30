@@ -46,4 +46,9 @@ var (
 	// must be refused, or the message the second consumer is still working on
 	// would be marked done.
 	ErrWrongConsumer = errors.New("relaymq: message is leased by a different consumer")
+
+	// ErrNotDead means a requeue was asked for on a message that is not
+	// dead-lettered. Only a dead message can be requeued; a Ready or Leased
+	// one is already on its way.
+	ErrNotDead = errors.New("relaymq: message is not dead-lettered")
 )

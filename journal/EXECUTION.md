@@ -148,3 +148,20 @@ Entry format:
 **Result:** All tests pass under `-race`. Also smoke-tested the real binary: publish → long-poll receive → ack → 409 on a stale ack → queue listing, then a clean SIGTERM shutdown.
 **Files:** internal/httpapi/{server,server_test,testlog_test}.go, cmd/relaymq/main.go
 **Next:** M3 — delayed messages, retry backoff, dead-letter endpoints, lease extend, dedupe.
+
+## 2026-12-01 00:38 WAT — M3 complete: reliability features
+**Goal:** Delayed messages, retry backoff, dead-letter endpoints, lease extend and publish dedupe.
+**Steps:**
+1. Added `StateDelayed` (appended, so existing state numbers did not shift) and `Stats.Delayed`. A delayed message sits in a `delayed` slice, so a sweep costs time proportional to the messages actually waiting, not to every message the queue has ever seen.
+2. `PublishWith(body, PublishOptions{Delay, DedupeKey})` — `Publish` now delegates to it, so no existing caller changed. A delayed publish starts in StateDelayed; `PromoteDelayed` moves it to Ready once its timer elapses, in timer-then-ID order so delivery stays reproducible.
+3. Retry backoff: exponential doubling from `BackoffBase` (default 1s) capped at `BackoffMax` (default 5m), with full jitter (uniform in [d/2, d]) to stop a batch of failures coming back as a synchronised wave. Doubling runs in a loop that stops at the cap rather than `base << n`, so a large attempt count cannot overflow. Nack and lease expiry both route through it, so a nacked message goes to Delayed, not straight to Ready. A negative `BackoffBase` disables it.
+4. `Jitter` is an injectable `func(time.Duration) time.Duration`, so tests assert exact delays with the identity function. The result is clamped after jitter too — a caller-supplied Jitter is not trusted to respect the cap, and a test proves a hostile one cannot exceed it.
+5. `Extend(id, consumer)` pushes a lease out by another full timeout and returns the new deadline. It accepts and rejects exactly what Ack does, via the same `leaseHeldBy` gate.
+6. Dedupe: `dedupe map[string]dedupeEntry` with a 5m default window, half-open (a key lasts strictly less than the window). A deduplicated publish performs no transition, so it emits no event and returns the original ID. `Sweep` prunes stale keys so the map cannot grow for the life of the process.
+7. Dead-letter access: `DeadMessages()` lists StateDead messages oldest-first with attempts, cause and died-at; `RequeueDead(id)` sends one back to Ready and **resets attempts to 0**, because a requeue that kept attempts at the limit would die on its first failure and be pointless.
+8. `Sweep()` replaces the actor ticker's `ExpireLeases` call and does all three time-driven jobs, promoting before expiring so a backoff that just elapsed is deliverable this pass rather than next.
+9. Three new event types — EventPromoted, EventLeaseExtended, EventRequeued — plus `Event.AvailableAt`, so a nack event says *when* the retry comes back, not just that it was delayed. The one-event-per-transition invariant holds throughout.
+10. HTTP: `delay_ms` and `dedupe_key` now work (the M2 501s are gone), `extend` returns 200 with the new deadline, and `GET /v1/queues/{name}/dead` plus `POST /v1/queues/{name}/dead/{id}/requeue` were added. A deduplicated publish answers 200 (nothing created) instead of 201, with `"deduplicated":true`; an ordinary publish response is still exactly `{"id":n}`. `ErrNotDead` maps to 409 not_dead. Queue config gained backoff_base_ms, backoff_max_ms and dedupe_window_ms.
+**Result:** 114 tests (166 with subtests) pass under `-race`, repeated with `-count=3`. gofmt and vet clean.
+**Files:** internal/queue/{queue,state,event,errors}.go, internal/queue/reliability_test.go, internal/broker/{actor,broker,broker_test}.go, internal/httpapi/{server,server_test}.go
+**Next:** README quickstart, examples/curl.sh, final summary.

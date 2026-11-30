@@ -31,6 +31,7 @@ package queue
 
 import (
 	"fmt"
+	"math/rand"
 	"slices"
 	"time"
 )
@@ -45,6 +46,17 @@ const (
 	// DefaultMaxAttempts is how many deliveries a message gets before it is
 	// dead-lettered instead of retried.
 	DefaultMaxAttempts = 5
+
+	// DefaultBackoffBase is the first retry delay. Each further attempt
+	// doubles it, up to DefaultBackoffMax.
+	DefaultBackoffBase = time.Second
+
+	// DefaultBackoffMax caps the retry delay, so a message that keeps failing
+	// does not drift to a retry interval measured in hours.
+	DefaultBackoffMax = 5 * time.Minute
+
+	// DefaultDedupeWindow is how long a dedupe key is remembered.
+	DefaultDedupeWindow = 5 * time.Minute
 )
 
 // Config holds the queue's options.
@@ -75,6 +87,31 @@ type Config struct {
 	// Tests inject a fake so lease expiry is deterministic.
 	Clock Clock
 
+	// BackoffBase is the delay before the second delivery attempt; each
+	// further attempt doubles it, capped by BackoffMax. Defaults to
+	// DefaultBackoffBase.
+	//
+	// Set it negative to disable backoff entirely, which makes a nacked
+	// message go straight back to Ready. Zero means "use the default".
+	BackoffBase time.Duration
+
+	// BackoffMax caps the retry delay. Defaults to DefaultBackoffMax.
+	BackoffMax time.Duration
+
+	// Jitter spreads retries out so that a batch of messages failing together
+	// does not come back in a synchronised wave — the thundering herd that
+	// knocks over the dependency that was already struggling.
+	//
+	// Defaults to full jitter: a uniform random duration in [d/2, d]. Tests
+	// inject the identity function to make backoff exact.
+	Jitter func(time.Duration) time.Duration
+
+	// DedupeWindow is how long a publish dedupe key is remembered. A second
+	// publish with the same key inside the window returns the first message's
+	// ID and enqueues nothing. Defaults to DefaultDedupeWindow; set it
+	// negative to disable deduplication.
+	DedupeWindow time.Duration
+
 	// Events receives one event per successful transition. Defaults to a sink
 	// that discards them.
 	Events EventSink
@@ -101,7 +138,33 @@ func (c Config) withDefaults() Config {
 	if c.Events == nil {
 		c.Events = noopSink{}
 	}
+	if c.BackoffBase == 0 {
+		c.BackoffBase = DefaultBackoffBase
+	}
+	if c.BackoffMax <= 0 {
+		c.BackoffMax = DefaultBackoffMax
+	}
+	if c.DedupeWindow == 0 {
+		c.DedupeWindow = DefaultDedupeWindow
+	}
+	if c.Jitter == nil {
+		c.Jitter = fullJitter
+	}
 	return c
+}
+
+// fullJitter returns a uniform random duration in [d/2, d].
+//
+// Halving rather than scaling from zero keeps retries meaningfully spaced: a
+// delay that can land arbitrarily close to zero turns the first retry into an
+// immediate one, which is the opposite of what a backoff is for.
+func fullJitter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	half := d / 2
+	//nolint:gosec // Spreading retries is not a security decision.
+	return half + time.Duration(rand.Int63n(int64(half)+1))
 }
 
 // Delivery is what a consumer gets from Receive: everything it needs to do the
@@ -125,12 +188,12 @@ type Delivery struct {
 
 // Stats counts messages by state. A struct rather than a map[State]int so the
 // field names are checked at compile time and a typo cannot silently read zero.
-// Delayed joins this struct in M3.
 type Stats struct {
-	Ready  int
-	Leased int
-	Acked  int
-	Dead   int
+	Ready   int
+	Leased  int
+	Acked   int
+	Dead    int
+	Delayed int
 }
 
 // message is the queue's private record of one message. It is unexported, and
@@ -149,6 +212,19 @@ type message struct {
 	// LEARNINGS 2026-10-27 warns Go's compiler will not catch for you.
 	consumerID string
 	leaseUntil time.Time
+
+	// availableAt is when a Delayed message becomes Ready. Only meaningful in
+	// StateDelayed.
+	availableAt time.Time
+
+	// cause and settledAt record how and when a message reached a terminal
+	// state, so the dead-letter listing can explain each entry.
+	cause     Cause
+	settledAt time.Time
+
+	// dedupeKey is kept on the message so that requeueing or expiring it can
+	// be traced back, and so a listing can show it.
+	dedupeKey string
 }
 
 // Queue is a single message queue.
@@ -159,28 +235,45 @@ type Queue struct {
 	nextID MessageID
 
 	// messages holds every message this queue has ever seen, including Acked
-	// and Dead ones, because Stats reports them and the per-message timeline
-	// in INTERFACE D-006 will need them. Nothing prunes it in M1a; retention
-	// is an M4 concern once persistence exists.
+	// and Dead ones, because Stats reports them, the dead-letter listing reads
+	// them and the per-message timeline in INTERFACE D-006 will need them.
+	// Nothing prunes it; retention is an M4 concern once persistence exists.
 	//
-	// Go concept — slices vs maps: a map is an unordered key/value table with
-	// O(1) lookup by key, so it answers "give me message 7". A slice is an
-	// ordered, growable list, so it answers "which message is next". Those are
-	// two different questions, which is why this type holds both: the map for
-	// lookup, the slice below for order. A map in Go has NO defined iteration
-	// order (it is deliberately randomised), so ordering can never come from
-	// ranging over messages.
+	// The map answers "give me message 7"; the ordered slices below answer
+	// "which message is next". Go randomises map iteration order, so ordering
+	// must never come from ranging over this map.
 	messages map[MessageID]*message
 
 	// ready holds the IDs of the Ready messages in delivery order, oldest
 	// first. It is the FIFO queue itself.
 	//
-	// Invariant to maintain: ready contains exactly the IDs of messages whose
-	// state is StateReady, each exactly once, in the order they should be
-	// delivered. Only Receive removes from it; only Publish, Nack and
-	// ExpireLeases append to it. Redelivered messages go on the BACK, so one
-	// message that always fails cannot block the messages behind it.
+	// Invariant: ready contains exactly the IDs of messages in StateReady,
+	// each exactly once, in the order they should be delivered. Only Receive
+	// removes from it; Publish, endLease, PromoteDelayed and RequeueDead
+	// append to it. Redelivered messages go on the BACK, so one message that
+	// always fails cannot block the messages behind it.
 	ready []MessageID
+
+	// delayed holds the IDs of messages waiting on a timer — a publish delay
+	// or a retry backoff. Sweep scans it, so promotion costs time
+	// proportional to the number of waiting messages rather than to every
+	// message the queue has ever seen.
+	//
+	// Invariant: delayed contains exactly the IDs of messages in
+	// StateDelayed, each exactly once. Only PromoteDelayed removes from it;
+	// Publish and endLease append to it.
+	delayed []MessageID
+
+	// dedupe maps a publish dedupe key to the message it first created.
+	// Entries older than Config.DedupeWindow are pruned by Sweep.
+	dedupe map[string]dedupeEntry
+}
+
+// dedupeEntry remembers which message a dedupe key produced, and when, so the
+// key can both be matched and expired.
+type dedupeEntry struct {
+	id MessageID
+	at time.Time
 }
 
 // New builds a queue, filling in any option left at its zero value.
@@ -199,6 +292,7 @@ func New(cfg Config) *Queue {
 		// the zero value). Slices are friendlier: ready stays nil here,
 		// because append works on a nil slice and allocates on first use.
 		messages: make(map[MessageID]*message),
+		dedupe:   make(map[string]dedupeEntry),
 	}
 }
 
@@ -211,28 +305,74 @@ func New(cfg Config) *Queue {
 // q.cfg.Clock.Now().
 // ---------------------------------------------------------------------------
 
+// PublishOptions are the per-message options for a publish.
+type PublishOptions struct {
+	// Delay holds the message in StateDelayed for this long before it can be
+	// delivered. Zero or negative publishes it immediately.
+	Delay time.Duration
+
+	// DedupeKey, when set, makes this publish idempotent for the length of
+	// Config.DedupeWindow: a second publish with the same key returns the
+	// first message's ID and enqueues nothing. It is how a producer that
+	// retries a failed HTTP request avoids queueing the job twice.
+	DedupeKey string
+}
+
 // Publish adds a new Ready message to the back of the queue and returns its
 // ID. The body is copied, so the caller may reuse or modify its slice
 // afterwards without affecting the queued message.
 //
 // Emits EventPublished with Attempt 0 and an empty ConsumerID.
 func (q *Queue) Publish(body []byte) MessageID {
+	id, _ := q.PublishWith(body, PublishOptions{})
+	return id
+}
+
+// PublishWith is Publish with a delay and/or a dedupe key. The second result
+// reports whether the publish was deduplicated, in which case the returned ID
+// is the message the key already refers to and nothing was enqueued.
+func (q *Queue) PublishWith(body []byte, opts PublishOptions) (MessageID, bool) {
+	now := q.cfg.Clock.Now()
+
+	if opts.DedupeKey != "" && q.cfg.DedupeWindow > 0 {
+		if entry, ok := q.dedupe[opts.DedupeKey]; ok && now.Sub(entry.at) < q.cfg.DedupeWindow {
+			// No transition happened, so no event is emitted.
+			return entry.id, true
+		}
+	}
+
 	q.nextID++
 	id := q.nextID
 
-	q.messages[id] = &message{
-		id:    id,
-		body:  cloneBody(body),
-		state: StateReady,
+	m := &message{
+		id:        id,
+		body:      cloneBody(body),
+		state:     StateReady,
+		dedupeKey: opts.DedupeKey,
 	}
-	q.ready = append(q.ready, id)
+	q.messages[id] = m
 
-	q.cfg.Events.Emit(Event{
+	event := Event{
 		Type:      EventPublished,
 		MessageID: id,
-		At:        q.cfg.Clock.Now(),
-	})
-	return id
+		At:        now,
+	}
+
+	if opts.Delay > 0 {
+		m.state = StateDelayed
+		m.availableAt = now.Add(opts.Delay)
+		q.delayed = append(q.delayed, id)
+		event.AvailableAt = m.availableAt
+	} else {
+		q.ready = append(q.ready, id)
+	}
+
+	if opts.DedupeKey != "" && q.cfg.DedupeWindow > 0 {
+		q.dedupe[opts.DedupeKey] = dedupeEntry{id: id, at: now}
+	}
+
+	q.cfg.Events.Emit(event)
+	return id, false
 }
 
 // Receive leases the oldest Ready message to consumerID and returns it. It
@@ -297,6 +437,7 @@ func (q *Queue) Ack(id MessageID, consumerID string) error {
 	m.state = StateAcked
 	m.consumerID = ""
 	m.leaseUntil = time.Time{}
+	m.settledAt = now
 
 	q.cfg.Events.Emit(Event{
 		Type:       EventAcked,
@@ -310,10 +451,12 @@ func (q *Queue) Ack(id MessageID, consumerID string) error {
 
 // Nack hands a leased message back: the consumer could not do the work.
 //
-// If the message still has attempts left it goes back to Ready, on the BACK of
-// the queue. If it has already been delivered Config.MaxAttempts times it goes
-// to Dead instead. The attempt count is NOT incremented here — Receive owns
-// that, since an attempt is a delivery.
+// If the message still has attempts left it goes into retry backoff
+// (StateDelayed) and becomes Ready again once that delay elapses; with backoff
+// disabled it goes straight back to Ready, on the BACK of the queue. If it has
+// already been delivered Config.MaxAttempts times it goes to Dead instead. The
+// attempt count is NOT incremented here — Receive owns that, since an attempt
+// is a delivery.
 //
 // Returns the same errors as Ack, for the same reasons.
 //
@@ -377,6 +520,8 @@ func (q *Queue) Stats() Stats {
 			s.Acked++
 		case StateDead:
 			s.Dead++
+		case StateDelayed:
+			s.Delayed++
 		}
 	}
 	return s
@@ -417,6 +562,8 @@ func (q *Queue) endLease(m *message, holder string, cause Cause, now time.Time) 
 	// this delivery was the last one the message was entitled to.
 	if m.attempts >= q.cfg.MaxAttempts {
 		m.state = StateDead
+		m.cause = cause
+		m.settledAt = now
 		q.cfg.Events.Emit(Event{
 			Type:       EventDeadLettered,
 			MessageID:  m.id,
@@ -428,21 +575,259 @@ func (q *Queue) endLease(m *message, holder string, cause Cause, now time.Time) 
 		return
 	}
 
-	m.state = StateReady
-	q.ready = append(q.ready, m.id)
-
 	eventType := EventNacked
 	if cause == CauseLeaseExpired {
 		eventType = EventLeaseExpired
 	}
-	q.cfg.Events.Emit(Event{
+
+	event := Event{
 		Type:       eventType,
 		MessageID:  m.id,
 		ConsumerID: holder,
 		Attempt:    m.attempts,
 		Cause:      cause,
 		At:         now,
+	}
+
+	// A failed delivery waits out a backoff before the next attempt, so a
+	// dependency that is down gets time to recover instead of being hammered.
+	if backoff := q.backoffFor(m.attempts); backoff > 0 {
+		m.state = StateDelayed
+		m.availableAt = now.Add(backoff)
+		q.delayed = append(q.delayed, m.id)
+		event.AvailableAt = m.availableAt
+	} else {
+		m.state = StateReady
+		q.ready = append(q.ready, m.id)
+	}
+
+	q.cfg.Events.Emit(event)
+}
+
+// backoffFor returns how long to hold a message that has been delivered
+// `attempts` times without success.
+//
+// Exponential with a cap, then jittered: base, 2*base, 4*base, ... up to
+// BackoffMax. A negative BackoffBase disables it, which sends retries straight
+// back to Ready.
+func (q *Queue) backoffFor(attempts int) time.Duration {
+	if q.cfg.BackoffBase < 0 {
+		return 0
+	}
+
+	// Doubling in a loop that stops at the cap, rather than base << n, so a
+	// large attempt count cannot overflow the shift.
+	d := q.cfg.BackoffBase
+	for i := 1; i < attempts && d < q.cfg.BackoffMax; i++ {
+		d *= 2
+	}
+	if d > q.cfg.BackoffMax {
+		d = q.cfg.BackoffMax
+	}
+
+	// Clamp after jitter too: a caller-supplied Jitter is not trusted to
+	// respect the cap.
+	if jittered := q.cfg.Jitter(d); jittered < d {
+		d = jittered
+	}
+	if d > q.cfg.BackoffMax {
+		d = q.cfg.BackoffMax
+	}
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+// Extend pushes a leased message's deadline out by another full lease timeout,
+// and returns the new deadline.
+//
+// This is the heartbeat a long-running handler sends to say "still working".
+// Without it the only way to hold a message for ten minutes would be a
+// ten-minute lease on the whole queue, which would also mean ten minutes
+// before a crashed consumer's work came back.
+//
+// It accepts and rejects exactly what Ack does, for the same reasons: only the
+// consumer actually holding the lease may extend it.
+//
+// Emits EventLeaseExtended.
+func (q *Queue) Extend(id MessageID, consumerID string) (time.Time, error) {
+	m, err := q.leaseHeldBy("extend", id, consumerID)
+	if err != nil {
+		return time.Time{}, err
+	}
+
+	now := q.cfg.Clock.Now()
+	m.leaseUntil = now.Add(q.cfg.LeaseTimeout)
+
+	q.cfg.Events.Emit(Event{
+		Type:       EventLeaseExtended,
+		MessageID:  id,
+		ConsumerID: consumerID,
+		Attempt:    m.attempts,
+		At:         now,
 	})
+	return m.leaseUntil, nil
+}
+
+// SweepResult reports what one maintenance pass did.
+type SweepResult struct {
+	LeasesExpired int
+	Promoted      int
+	DedupePruned  int
+}
+
+// Sweep runs every time-driven task: promote delayed messages whose timer has
+// elapsed, reclaim expired leases, and forget stale dedupe keys.
+//
+// Promotion runs before expiry so that a message whose backoff just elapsed is
+// Ready for this pass rather than the next one.
+func (q *Queue) Sweep() SweepResult {
+	return SweepResult{
+		Promoted:      q.PromoteDelayed(),
+		LeasesExpired: q.ExpireLeases(),
+		DedupePruned:  q.pruneDedupe(),
+	}
+}
+
+// PromoteDelayed moves every Delayed message whose time has come to Ready, and
+// returns how many it moved.
+//
+// As with lease expiry, a timer exactly equal to now has not elapsed.
+func (q *Queue) PromoteDelayed() int {
+	now := q.cfg.Clock.Now()
+
+	due := make([]MessageID, 0, len(q.delayed))
+	stillWaiting := q.delayed[:0:0]
+
+	for _, id := range q.delayed {
+		m, ok := q.messages[id]
+		// A message can leave StateDelayed only through this method, but the
+		// guard keeps the slice self-correcting rather than trusting it.
+		if !ok || m.state != StateDelayed {
+			continue
+		}
+		if now.After(m.availableAt) {
+			due = append(due, id)
+			continue
+		}
+		stillWaiting = append(stillWaiting, id)
+	}
+
+	// Promote in timer order, falling back to ID, so delivery order is
+	// reproducible when several timers elapse in the same pass.
+	slices.SortFunc(due, func(a, b MessageID) int {
+		am, bm := q.messages[a], q.messages[b]
+		if am.availableAt.Before(bm.availableAt) {
+			return -1
+		}
+		if am.availableAt.After(bm.availableAt) {
+			return 1
+		}
+		return int(a) - int(b)
+	})
+
+	for _, id := range due {
+		m := q.messages[id]
+		m.state = StateReady
+		m.availableAt = time.Time{}
+		q.ready = append(q.ready, id)
+
+		q.cfg.Events.Emit(Event{
+			Type:      EventPromoted,
+			MessageID: id,
+			Attempt:   m.attempts,
+			At:        now,
+		})
+	}
+
+	q.delayed = stillWaiting
+	return len(due)
+}
+
+// pruneDedupe forgets keys whose window has passed, so the map does not grow
+// for the life of the process.
+func (q *Queue) pruneDedupe() int {
+	if q.cfg.DedupeWindow <= 0 {
+		return 0
+	}
+
+	now := q.cfg.Clock.Now()
+	pruned := 0
+	for key, entry := range q.dedupe {
+		if now.Sub(entry.at) >= q.cfg.DedupeWindow {
+			delete(q.dedupe, key)
+			pruned++
+		}
+	}
+	return pruned
+}
+
+// DeadMessage is one dead-lettered message, as reported to an operator.
+type DeadMessage struct {
+	ID        MessageID
+	Body      []byte
+	Attempts  int
+	Cause     Cause
+	DeadSince time.Time
+	DedupeKey string
+}
+
+// DeadMessages lists the dead-lettered messages, oldest first.
+//
+// This is the dead-letter queue: not a separate queue, just the messages in
+// StateDead. Keeping them in place means a requeue needs no transfer and the
+// message keeps its ID and history.
+func (q *Queue) DeadMessages() []DeadMessage {
+	out := make([]DeadMessage, 0)
+	for _, m := range q.messages {
+		if m.state != StateDead {
+			continue
+		}
+		out = append(out, DeadMessage{
+			ID:        m.id,
+			Body:      cloneBody(m.body),
+			Attempts:  m.attempts,
+			Cause:     m.cause,
+			DeadSince: m.settledAt,
+			DedupeKey: m.dedupeKey,
+		})
+	}
+	slices.SortFunc(out, func(a, b DeadMessage) int { return int(a.ID) - int(b.ID) })
+	return out
+}
+
+// RequeueDead sends a dead-lettered message back to Ready with a fresh attempt
+// count, so an operator can retry work once the underlying problem is fixed.
+//
+// The attempt count is reset deliberately: a message requeued with attempts
+// still at the limit would die again on its first failure, which makes the
+// requeue pointless.
+//
+// Emits EventRequeued with CauseManual.
+func (q *Queue) RequeueDead(id MessageID) error {
+	m, ok := q.messages[id]
+	if !ok {
+		return fmt.Errorf("requeue %s: %w", id, ErrNotFound)
+	}
+	if m.state != StateDead {
+		return fmt.Errorf("requeue %s: %w (state is %s)", id, ErrNotDead, m.state)
+	}
+
+	now := q.cfg.Clock.Now()
+	m.state = StateReady
+	m.attempts = 0
+	m.cause = 0
+	m.settledAt = time.Time{}
+	q.ready = append(q.ready, id)
+
+	q.cfg.Events.Emit(Event{
+		Type:      EventRequeued,
+		MessageID: id,
+		Cause:     CauseManual,
+		At:        now,
+	})
+	return nil
 }
 
 // cloneBody copies a payload so the queue and its callers never share a

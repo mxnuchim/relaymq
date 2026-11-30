@@ -8,12 +8,15 @@ type EventType uint8
 // The transitions the queue reports. As with State, these start at 1 so that
 // the zero value is not a valid event type.
 const (
-	EventPublished    EventType = iota + 1 // (new)  -> Ready
-	EventReceived                          // Ready  -> Leased
-	EventAcked                             // Leased -> Acked
-	EventNacked                            // Leased -> Ready, consumer gave it back
-	EventLeaseExpired                      // Leased -> Ready, consumer went silent
-	EventDeadLettered                      // Leased -> Dead, out of attempts
+	EventPublished     EventType = iota + 1 // (new)  -> Ready
+	EventReceived                           // Ready  -> Leased
+	EventAcked                              // Leased -> Acked
+	EventNacked                             // Leased -> Ready, consumer gave it back
+	EventLeaseExpired                       // Leased -> Ready, consumer went silent
+	EventDeadLettered                       // Leased -> Dead, out of attempts
+	EventPromoted                           // Delayed -> Ready, its timer elapsed
+	EventLeaseExtended                      // Leased -> Leased, deadline pushed out
+	EventRequeued                           // Dead -> Ready, an operator revived it
 )
 
 // String makes EventType printable, so a failed event-order assertion reads
@@ -32,6 +35,12 @@ func (t EventType) String() string {
 		return "lease_expired"
 	case EventDeadLettered:
 		return "dead_lettered"
+	case EventPromoted:
+		return "promoted"
+	case EventLeaseExtended:
+		return "lease_extended"
+	case EventRequeued:
+		return "requeued"
 	default:
 		return "invalid"
 	}
@@ -87,9 +96,17 @@ type Event struct {
 	Attempt    int
 
 	// Cause is set on the events that take a message out of StateLeased —
-	// nacked, lease_expired and dead_lettered — and is the zero value
-	// elsewhere. It is what makes a dead-letter self-explanatory.
+	// nacked, lease_expired and dead_lettered — and on a manual requeue. It
+	// is the zero value elsewhere. It is what makes a dead-letter
+	// self-explanatory.
 	Cause Cause
+
+	// AvailableAt is when a message will next be deliverable, set only when
+	// this event left it in StateDelayed: a publish with a delay, or a nack or
+	// lease expiry that went into retry backoff. Zero means "available now".
+	// This is what lets the UI say "retrying in 4s" rather than just
+	// "delayed".
+	AvailableAt time.Time
 
 	At time.Time
 }
@@ -102,12 +119,20 @@ because only one transition happened (Leased -> Dead).
 
 	Transition                        Type               ConsumerID         Attempt         Cause
 	--------------------------------------------------------------------------------------------------------
-	(new)  -> Ready   (Publish)       EventPublished     ""                 0               -
-	Ready  -> Leased  (Receive)       EventReceived      receiving consumer new attempt no. -
-	Leased -> Acked   (Ack)           EventAcked         acking consumer    attempts so far -
-	Leased -> Ready   (Nack)          EventNacked        nacking consumer   attempts so far nack
-	Leased -> Ready   (ExpireLeases)  EventLeaseExpired  the lease holder   attempts so far lease_expired
-	Leased -> Dead    (either)        EventDeadLettered  the lease holder   attempts so far whichever applies
+	(new)    -> Ready    (Publish)         EventPublished      ""                 0               -
+	(new)    -> Delayed  (Publish w/delay) EventPublished      ""                 0               -
+	Ready    -> Leased   (Receive)         EventReceived       receiving consumer new attempt no. -
+	Leased   -> Acked    (Ack)             EventAcked          acking consumer    attempts so far -
+	Leased   -> Leased   (Extend)          EventLeaseExtended  the lease holder   attempts so far -
+	Lsd -> Ready/Delayed (Nack)            EventNacked         nacking consumer   attempts so far nack
+	Lsd -> Ready/Delayed (ExpireLeases)    EventLeaseExpired   the lease holder   attempts so far lease_expired
+	Leased   -> Dead     (either)          EventDeadLettered   the lease holder   attempts so far whichever applies
+	Delayed  -> Ready    (Sweep)           EventPromoted       ""                 attempts so far -
+	Dead     -> Ready    (RequeueDead)     EventRequeued       ""                 0 (reset)       manual
+
+A nack or a lease expiry lands in Delayed rather than Ready whenever the
+queue has a retry backoff configured, which is the default. AvailableAt on
+that event says when the message comes back.
 
 At is always Config.Clock.Now() read at the moment of the transition.
 
@@ -117,6 +142,9 @@ state, so it is not a transition and produces no event.
 A dead-letter therefore always says why it died: Cause distinguishes a
 consumer that handed the message back (nack) from one that went silent
 (lease_expired) from an operator action (manual).
+
+A deduplicated publish performs no transition — it returns the original
+message's ID and changes nothing — so it emits no event.
 */
 
 // EventSink receives events as they happen.

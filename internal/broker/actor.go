@@ -99,7 +99,15 @@ func (s readinessSink) Emit(e queue.Event) {
 
 	switch e.Type {
 	case queue.EventPublished, queue.EventNacked, queue.EventLeaseExpired:
-		// All three end with a message in StateReady.
+		// These leave the message either Ready or Delayed. A delayed message
+		// is not receivable yet, so signalling costs a parked consumer one
+		// wasted re-check; missing the signal when it IS ready would cost a
+		// full timeout. AvailableAt distinguishes the two, so narrow this if
+		// the wasted wakeups ever matter.
+		s.signal()
+	case queue.EventPromoted, queue.EventRequeued:
+		// A delay elapsed, or an operator revived a dead message: in both
+		// cases something became receivable.
 		s.signal()
 	}
 }
@@ -149,7 +157,9 @@ func newActor(ctx context.Context, name string, cfg queue.Config, sweep time.Dur
 				close(cmd.done)
 
 			case <-ticker.C:
-				q.ExpireLeases()
+				// One pass does all the time-driven work: promote delayed
+				// messages, reclaim expired leases, forget stale dedupe keys.
+				q.Sweep()
 			}
 		}
 	}()

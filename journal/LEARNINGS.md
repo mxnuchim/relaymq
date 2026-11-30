@@ -135,3 +135,23 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** `delay_ms` and `dedupe_key` are part of the M2 publish shape but only work from M3.
 **Learning:** The tempting move is to accept and ignore them so the shape is "stable". But ignoring `delay_ms` means a caller who asked to hold a message back gets it delivered immediately, and nothing says so. That is a silent correctness bug in the caller's system, not in ours. A 501 with a clear message is honest and costs the caller one line.
 **Rule going forward:** An accepted-but-ignored field is a bug. Either implement it or refuse the request with 501 and say which field.
+
+## 2026-12-01 00:38 WAT — [go] Zero cannot mean both "unset" and "disabled"
+**Context:** `BackoffBase: 0` has to mean "use the default 1s", but a user also needs a way to turn backoff off.
+**Learning:** The usual `if cfg.X == 0 { cfg.X = Default }` pattern leaves no room for "deliberately off", because the zero value is already taken by "not specified". Using a negative value for "disabled" solves it, but then the broker's config resolution has to stop treating "not positive" as unset — `firstDuration` would silently replace -1 with the default and quietly re-enable the feature. That needed a second helper, `firstSignedDuration`, which only skips exact zeros.
+**Rule going forward:** When a knob needs an explicit "off", negative means off, zero means unset, and every layer that resolves defaults must distinguish the two. A test asserts the negative survives resolution end to end.
+
+## 2026-12-01 00:38 WAT — [design] Full jitter should not start at zero
+**Context:** Choosing the jitter formula for retry backoff.
+**Learning:** The commonly quoted "full jitter" is `random(0, d)`, which can return close to zero and turn the first retry into an immediate one — exactly what the backoff exists to prevent. Using `random(d/2, d)` keeps retries meaningfully spaced while still breaking up synchronised waves.
+**Rule going forward:** Jitter in [d/2, d]. The function is injectable, so a caller who wants the textbook version can supply it, and the result is clamped to BackoffMax regardless of what the function returns.
+
+## 2026-12-01 00:38 WAT — [design] Requeueing a dead message must reset its attempt count
+**Context:** `RequeueDead` for the dead-letter endpoint.
+**Learning:** A message is dead because `attempts >= MaxAttempts`. Sending it back to Ready without touching attempts means the very next failure dead-letters it again, so the operator's requeue accomplishes nothing and looks like a bug in the broker. Resetting attempts to 0 is what makes the operation mean "try this again properly".
+**Rule going forward:** A manual requeue resets attempts and clears the recorded cause. A test asserts the revived message survives a failure instead of dying immediately.
+
+## 2026-12-01 00:38 WAT — [process] Assert on every scripted edit, or it fails silently
+**Context:** A batch of scripted edits to queue.go where the Queue struct change did not apply.
+**Learning:** Several `str.replace` calls in one script, without asserting the target was found, meant one stale pattern (gofmt had reflowed the comment it anchored on) silently did nothing. The build then failed with ten confusing "undefined field" errors pointing at the consequences rather than the cause, and I had to go looking for which edit had not landed.
+**Rule going forward:** Every scripted replacement asserts its anchor exists before replacing, and the file is written once at the end so a failed assertion leaves the file untouched. Anchor on code, not on reflowable prose comments.
