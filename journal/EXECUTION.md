@@ -108,3 +108,15 @@ Entry format:
 **Result:** Mode switched. Working tree clean before M1a implementation starts.
 **Files:** CLAUDE.md, EXECUTION.md, LEARNINGS.md, INTERFACE.md, journal/*
 **Next:** M1a — implement the six state machine methods and add Event.Cause.
+
+## 2026-12-01 00:18 WAT — M1a complete: the single-queue state machine works
+**Goal:** Implement Publish, Receive, Ack, Nack, ExpireLeases and Stats against the contracts already written in the doc comments, and add Event.Cause.
+**Steps:**
+1. Implemented the six methods in internal/queue/queue.go. Two internal helpers keep the rules in one place: `leaseHeldBy` is the single gate in front of Ack and Nack (not-found / not-leased / wrong-consumer, in that order), and `endLease` is shared by Nack and ExpireLeases so the dead-letter rule cannot drift between them.
+2. Added `Cause` (nack | lease_expired | manual, zero value "none") and the `Event.Cause` field. It is set on EventNacked, EventLeaseExpired and EventDeadLettered, so a dead-letter now says why it died — the gap the M1a scaffolding flagged. Updated the contract table in event.go with a Cause column.
+3. `ExpireLeases` collects expired IDs, sorts them, then requeues. Go randomises map iteration order, so without the sort two messages expiring in the same sweep would re-enter the ready queue in a random order (see LEARNINGS this date).
+4. Bodies are copied on the way in and on the way out via `cloneBody`, so the queue and its callers never share a backing array.
+5. Updated the six event assertions in the existing tests to expect the right Cause, and added `TestCauseString` plus `TestCauseOnlySetOnFailureEvents` (published/received/acked must carry no Cause). No existing test was weakened or deleted.
+**Result:** All 30 tests / 43 including subtests pass under `-race`. gofmt clean, go vet clean.
+**Files:** internal/queue/{queue,event}.go, internal/queue/queue_test.go
+**Next:** M1b — wrap the queue in an owning goroutine (actor pattern), add a Broker for many named queues, a lease-expiry ticker, context shutdown, and a stress test.

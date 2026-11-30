@@ -95,3 +95,13 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** Finishing the M0 + M1a session. The project hook passed, then a second hook blocked the stop anyway.
 **Learning:** There are two Stop hooks in play. The project's own `.claude/hooks/journal-guard.sh` checks `journal/EXECUTION.md` and was satisfied. A separate global hook, `~/.claude/hooks/work-logs.sh` (outside this repo, so it applies to every project), looks for `EXECUTION.md`, `LEARNINGS.md` and `INTERFACE.md` at the **repository root** and cannot see `journal/`. Updating the journal correctly therefore still blocked the session.
 **Rule going forward:** Keep the canonical log in `journal/` as CLAUDE.md specifies, and keep three thin pointer files at the repo root so the global hook resolves. Never fork the content into two real copies — a second copy will drift and a future session will not know which is true. If the duplication becomes annoying, the fix is to edit the global hook to look in `journal/` first, not to move the journal.
+
+## 2026-12-01 00:18 WAT — [go] Randomised map iteration can leak into user-visible ordering
+**Context:** Implementing `ExpireLeases`, which finds expired leases by ranging over the `messages` map.
+**Learning:** Go deliberately randomises map iteration order, so when two messages expire in the same sweep, appending them to the ready queue straight from the range loop gives a different delivery order on each run. The state machine would still be correct but no longer reproducible, and the FIFO-order test would flake intermittently rather than fail outright — the worst kind of bug to find later.
+**Rule going forward:** Never let map iteration order reach anything observable. Collect into a slice, sort it (`slices.Sort`, since MessageID is an ordered type), then act. Ordering comes from the `ready` slice or from sorted IDs, never from ranging a map.
+
+## 2026-12-01 00:18 WAT — [design] One helper per rule, shared by every caller of that rule
+**Context:** Ack and Nack both validate a lease; Nack and ExpireLeases both decide requeue-vs-dead-letter.
+**Learning:** Those are two rules with two callers each. Written inline they would be four copies, and the dead-letter branch is exactly the kind of thing that drifts: a later change to Nack silently disagrees with ExpireLeases, and the tests pass because each is tested separately. `leaseHeldBy` and `endLease` make the rule exist once.
+**Rule going forward:** When two operations share a decision, extract it before writing the second copy. For this state machine specifically: any new operation that ends a lease calls `endLease`, and any new operation that needs a held lease calls `leaseHeldBy`.
