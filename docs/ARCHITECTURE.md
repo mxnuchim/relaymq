@@ -1,0 +1,541 @@
+# Architecture — what the code is, and where
+
+Read [CONCEPTS.md](CONCEPTS.md) first if the words *lease*, *actor*, *channel* or
+*long polling* are not yet solid. This document assumes them and shows the code.
+
+---
+
+## The shape of it
+
+Four layers, each knowing only the one below it.
+
+![cmd/relaymq over internal/httpapi over internal/broker over internal/queue](diagrams/layers.svg)
+
+Why layered this way: the bottom layer has **no goroutines, no locks, no network
+and no clock** (the clock is handed to it). That makes it completely
+deterministic — call the methods in order, get the same answer every time. All
+the genuinely hard reasoning lives there, where it is trivial to test.
+Concurrency is a separate, thin layer on top that contains no queue logic at all.
+
+## The file map
+
+```
+cmd/relaymq/main.go          CLI entry, flags, graceful shutdown        145
+
+internal/queue/              ← layer 1: pure state machine
+  state.go      the five states + String()                              46
+  id.go         MessageID (a uint64, counts from 1)                     33
+  clock.go      Clock interface, so tests control time                  31
+  errors.go     the error values callers can get back                   54
+  event.go      the event model and the transition contract            170
+  queue.go      the state machine itself                               840
+  queue_test.go              state-machine tests                      1089
+  reliability_test.go        backoff, delay, dedupe, DLQ tests          750
+
+internal/broker/             ← layer 2: concurrency
+  actor.go      one goroutine owning one queue                         207
+  broker.go     the map of named queues, long polling                  527
+  broker_test.go             concurrency and stress tests              956
+
+internal/httpapi/            ← layer 3: the wire
+  server.go     routes, JSON shapes, error mapping                     549
+  server_test.go             endpoint and error-mapping tests         1169
+
+docs/                        this documentation
+examples/curl.sh             the whole flow against a live broker
+journal/                     the project's memory across sessions
+```
+
+`internal/` is a Go rule, not a convention: nothing outside this module can
+import those packages. It is a compiler-enforced "not a public API yet", which is
+where a design still settling belongs.
+
+---
+
+## Layer 1 — `internal/queue`, the state machine
+
+### The data
+
+```go
+type message struct {
+	id       MessageID
+	body     []byte
+	state    State
+	attempts int
+
+	// consumerID and leaseUntil are only meaningful while state is
+	// StateLeased. Clear consumerID when leaving StateLeased so a Ready
+	// message can never hold a stale consumer ID.
+	consumerID string
+	leaseUntil time.Time
+
+	availableAt time.Time  // when a Delayed message becomes Ready
+	cause       Cause      // how it reached a terminal state
+	settledAt   time.Time
+	dedupeKey   string
+}
+```
+
+```go
+type Queue struct {
+	cfg    Config
+	nextID MessageID
+
+	// The map answers "give me message 7"; the ordered slices below answer
+	// "which message is next". Go randomises map iteration order, so ordering
+	// must never come from ranging over this map.
+	messages map[MessageID]*message
+
+	ready   []MessageID  // the FIFO queue itself, oldest first
+	delayed []MessageID  // waiting on a timer
+	dedupe  map[string]dedupeEntry
+}
+```
+
+Two data structures, two jobs. The **map** is for lookup by ID (`Ack(7, ...)`
+needs to find message 7 instantly). The **slice** is for order (which one goes
+next). You need both, and keeping them in sync is what the invariants protect:
+
+> `ready` contains exactly the IDs of messages in `StateReady`, each exactly
+> once, in the order they should be delivered. Only `Receive` removes from it;
+> `Publish`, `endLease`, `PromoteDelayed` and `RequeueDead` append to it.
+
+That comment is load-bearing. If a message ends up in `ready` twice it gets
+delivered to two workers at once; if it ends up in neither it is lost. Every test
+in `queue_test.go` ultimately checks that invariant from a different angle.
+
+### The public surface
+
+```go
+func New(cfg Config) *Queue
+func (q *Queue) Publish(body []byte) MessageID
+func (q *Queue) PublishWith(body []byte, opts PublishOptions) (MessageID, bool)
+func (q *Queue) Receive(consumerID string) (Delivery, bool)
+func (q *Queue) Ack(id MessageID, consumerID string) error
+func (q *Queue) Nack(id MessageID, consumerID string) error
+func (q *Queue) Extend(id MessageID, consumerID string) (time.Time, error)
+func (q *Queue) ExpireLeases() int
+func (q *Queue) PromoteDelayed() int
+func (q *Queue) Sweep() SweepResult
+func (q *Queue) Stats() Stats
+func (q *Queue) DeadMessages(opts DeadQuery) DeadPage
+func (q *Queue) RequeueDead(id MessageID) error
+func (q *Queue) Reconfigure(cfg Config) Config
+```
+
+### `Receive`, in full
+
+```go
+func (q *Queue) Receive(consumerID string) (Delivery, bool) {
+	if len(q.ready) == 0 {
+		return Delivery{}, false
+	}
+
+	id := q.ready[0]
+	q.ready = q.ready[1:]        // pop the front — FIFO
+
+	m := q.messages[id]
+	now := q.cfg.Clock.Now()
+
+	m.state = StateLeased
+	m.attempts++                  // an attempt IS a delivery
+	m.consumerID = consumerID
+	m.leaseUntil = now.Add(q.cfg.LeaseTimeout)
+
+	q.cfg.Events.Emit(Event{
+		Type: EventReceived, MessageID: id,
+		ConsumerID: consumerID, Attempt: m.attempts, At: now,
+	})
+
+	return Delivery{
+		ID: id, Body: cloneBody(m.body),
+		Attempt: m.attempts, LeaseDeadline: m.leaseUntil,
+	}, true
+}
+```
+
+Three things worth noticing:
+
+1. **`q.cfg.Clock.Now()`, never `time.Now()`.** The clock is an interface the
+   queue is handed. Tests inject a fake they can fast-forward, so a test for
+   "what happens when a 30-second lease expires" runs instantly instead of
+   sleeping.
+2. **`cloneBody`** — Go slices are references into shared memory. Handing out
+   `m.body` directly would let a consumer modify the broker's copy of the
+   message. Two copies (one in, one out) buys immunity.
+3. **It emits exactly one event.**
+
+### The ownership check
+
+All of `Ack`, `Nack` and `Extend` need the identical rule — *you may only act on
+a message you personally currently hold* — so it lives in one helper:
+
+```go
+func (q *Queue) Ack(id MessageID, consumerID string) error {
+	m, err := q.leaseHeldBy("ack", id, consumerID)
+	if err != nil {
+		return err
+	}
+	// ... mark acked, emit EventAcked
+}
+```
+
+It can fail three ways, and each gets a distinct **sentinel error** — a pre-made
+error value in a package variable, like the standard library's `io.EOF`:
+
+```go
+var (
+	ErrNotFound      = errors.New("relaymq: message not found")
+	ErrNotLeased     = errors.New("relaymq: message is not leased")
+	ErrWrongConsumer = errors.New("relaymq: message is leased by a different consumer")
+	ErrNotDead       = errors.New("relaymq: message is not dead")
+)
+```
+
+Callers check with `errors.Is(err, ErrWrongConsumer)` rather than matching on the
+message text, which would break the moment anyone reworded it. Methods wrap them
+with `%w` to add context while staying comparable: `fmt.Errorf("ack %d: %w", id,
+ErrNotLeased)` prints `ack 7: relaymq: message is not leased` and `errors.Is`
+still returns true. The TypeScript analogue is `class NotLeasedError extends
+Error` + `instanceof`, with `%w` playing the role of `new Error(msg, { cause })`.
+
+`ErrWrongConsumer` is the one that matters most —
+[CONCEPTS §5](CONCEPTS.md#5-why-a-late-ack-must-be-refused) explains why.
+
+### Where failure is handled
+
+One function handles every way a lease can end — a nack, or an expiry — so the
+two paths cannot drift apart:
+
+```go
+func (q *Queue) endLease(m *message, holder string, cause Cause, now time.Time) {
+	m.consumerID = ""
+	m.leaseUntil = time.Time{}
+
+	// attempts was incremented by Receive, so "attempts >= MaxAttempts" means
+	// this delivery was the last one the message was entitled to.
+	if m.attempts >= q.cfg.MaxAttempts {
+		m.state = StateDead
+		m.cause = cause
+		// ... emit EventDeadLettered
+		return
+	}
+
+	// A failed delivery waits out a backoff before the next attempt, so a
+	// dependency that is down gets time to recover instead of being hammered.
+	if backoff := q.backoffFor(m.attempts); backoff > 0 {
+		m.state = StateDelayed
+		m.availableAt = now.Add(backoff)
+		q.delayed = append(q.delayed, m.id)
+		event.AvailableAt = m.availableAt
+	} else {
+		m.state = StateReady
+		q.ready = append(q.ready, m.id)   // the BACK of the queue
+	}
+	q.cfg.Events.Emit(event)
+}
+```
+
+And the backoff itself:
+
+```go
+func (q *Queue) backoffFor(attempts int) time.Duration {
+	if q.cfg.BackoffBase < 0 {
+		return 0
+	}
+
+	// Doubling in a loop that stops at the cap, rather than base << n, so a
+	// large attempt count cannot overflow the shift.
+	d := q.cfg.BackoffBase
+	for i := 1; i < attempts && d < q.cfg.BackoffMax; i++ {
+		d *= 2
+	}
+	if d > q.cfg.BackoffMax {
+		d = q.cfg.BackoffMax
+	}
+
+	// Clamp after jitter too: a caller-supplied Jitter is not trusted to
+	// respect the cap.
+	if jittered := q.cfg.Jitter(d); jittered < d {
+		d = jittered
+	}
+	// ...
+}
+```
+
+### The event model
+
+```go
+type Event struct {
+	Type        EventType   // published, received, acked, nacked,
+	                        // lease_expired, dead_lettered, promoted,
+	                        // lease_extended, requeued
+	MessageID   MessageID
+	ConsumerID  string
+	Attempt     int
+	Cause       Cause       // nack | lease_expired | manual
+	AvailableAt time.Time   // set only when the message went Delayed
+	At          time.Time
+}
+
+type EventSink interface { Emit(Event) }
+```
+
+`event.go` carries the full transition→event contract as a comment, and the rule
+is strict: **exactly one event per successful transition, never two.** A failed
+operation changes no state, so it is not a transition and emits nothing. A
+deduplicated publish likewise emits nothing.
+
+The default sink throws events away (`noopSink`) so queue code can always call
+`q.cfg.Events.Emit(...)` without a nil check — calling a method on a nil
+interface value panics in Go, so "no sink" is a sink that does nothing, not
+`nil`.
+
+---
+
+## Layer 2 — `internal/broker`, concurrency
+
+### The actor
+
+```go
+type command struct {
+	// run is executed on the actor goroutine, where exclusive access to the
+	// queue is guaranteed.
+	run  func(*queue.Queue)
+	done chan struct{}
+}
+
+type actor struct {
+	name     string
+	config   QueueConfig
+	commands chan command    // buffered 64
+
+	closed chan struct{}
+
+	// readyMu guards only the ready channel pointer below — never queue state,
+	// which belongs to the goroutine alone.
+	readyMu sync.Mutex
+
+	// ready is the long-poll wakeup. It is never sent on: it is closed and
+	// replaced, so every parked consumer wakes from one signal.
+	ready chan struct{}
+}
+```
+
+The whole engine:
+
+```go
+for {
+	select {
+	case <-ctx.Done():
+		return
+
+	case cmd := <-a.commands:
+		cmd.run(q)
+		close(cmd.done)
+
+	case <-ticker.C:
+		// One pass does all the time-driven work: promote delayed
+		// messages, reclaim expired leases, forget stale dedupe keys.
+		q.Sweep()
+	}
+}
+```
+
+Callers go through one door, `do`, which also handles a dead actor and a
+cancelled caller:
+
+```go
+func (a *actor) do(ctx context.Context, fn func(*queue.Queue)) error {
+	cmd := command{run: fn, done: make(chan struct{})}
+
+	// Offer the command. A closed actor must lose this race deterministically,
+	// so `closed` is checked first: without that, select would pick randomly
+	// between a buffered send and a closed channel and a shut-down broker
+	// would sometimes accept work.
+	select {
+	case <-a.closed:
+		return ErrShutdown
+	default:
+	}
+	// ... send, then wait on cmd.done / a.closed / ctx.Done()
+}
+```
+
+So a broker operation is a one-liner:
+
+```go
+b.onQueue(ctx, name, func(q *queue.Queue) error {
+	return q.Ack(id, consumerID)
+})
+```
+
+### Readiness, derived from events
+
+Nothing tells the broker "a message became available". It reads that off the
+event stream:
+
+```go
+func (s readinessSink) Emit(e queue.Event) {
+	s.inner.Emit(e)
+
+	switch e.Type {
+	case queue.EventPublished, queue.EventNacked, queue.EventLeaseExpired:
+		// These leave the message either Ready or Delayed. Only signal when
+		// it is actually receivable now: AvailableAt is set when and only
+		// when the transition left it waiting on a timer.
+		if e.AvailableAt.IsZero() {
+			s.signal()
+		}
+	case queue.EventPromoted, queue.EventRequeued:
+		// A delay elapsed, or an operator revived a dead message.
+		s.signal()
+	}
+}
+```
+
+The queue has no idea long polling exists. It just reports what it did, and this
+layer derives "someone should wake up" from that. That is the payoff for the
+one-event-per-transition rule.
+
+### Long polling
+
+```go
+for {
+	ready := a.readyChan()      // subscribe BEFORE checking
+
+	// try to take a message; return it if we got one
+
+	select {
+	case <-ready:
+		// Something became available. Loop and try to claim it — another
+		// consumer may get there first, which is why this is a loop and
+		// not a single retry.
+	case <-deadline.C:
+		return queue.Delivery{}, false, nil
+	case <-a.closed:
+		return queue.Delivery{}, false, ErrShutdown
+	case <-ctx.Done():
+		return queue.Delivery{}, false, ctx.Err()
+	}
+}
+```
+
+### The broker
+
+A map of name → actor, plus resolution of per-queue config over the defaults.
+`CreateQueue` creates or reconfigures; `Publish` auto-creates on first use.
+`Shutdown` cancels the derived context, releases parked consumers and waits for
+every goroutine to exit.
+
+---
+
+## Layer 3 — `internal/httpapi`, the wire
+
+```go
+mux.HandleFunc("GET  /healthz",                                s.handleHealth)
+mux.HandleFunc("GET  /v1/queues",                              s.handleListQueues)
+mux.HandleFunc("PUT  /v1/queues/{name}",                       s.handlePutQueue)
+mux.HandleFunc("GET  /v1/queues/{name}",                       s.handleGetQueue)
+mux.HandleFunc("POST /v1/queues/{name}/messages",              s.handlePublish)
+mux.HandleFunc("POST /v1/queues/{name}/receive",               s.handleReceive)
+mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/ack",     s.handleAck)
+mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/nack",    s.handleNack)
+mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/extend",  s.handleExtend)
+mux.HandleFunc("GET  /v1/queues/{name}/dead",                  s.handleListDead)
+mux.HandleFunc("POST /v1/queues/{name}/dead/{id}/requeue",     s.handleRequeueDead)
+```
+
+Two deliberate choices.
+
+**Separate wire types.** The JSON shapes are their own structs, not the internal
+ones:
+
+```go
+// Wire types. These are the API contract, kept separate from the internal
+// types on purpose: renaming a Go field must not change the JSON.
+```
+
+**One error mapping, in one place.** Every handler passes its error to
+`writeError`, which owns the whole translation:
+
+| Go error | HTTP | code |
+|---|---|---|
+| `ErrQueueNotFound` | 404 | `queue_not_found` |
+| `queue.ErrNotFound` | 404 | `message_not_found` |
+| `ErrWrongConsumer` | 409 | `wrong_consumer` |
+| `ErrNotLeased` | 409 | `not_leased` |
+| `ErrNotDead` | 409 | `not_dead` |
+| `ErrInvalidName` | 400 | `invalid_request` |
+| `ErrShutdown` | 503 | `shutting_down` |
+| anything else | 500 | `internal` (and logged) |
+
+This is the dividend on sentinel errors: the mapping is a switch on identity, not
+string-sniffing, and no handler has to think about status codes.
+
+---
+
+## Layer 4 — `cmd/relaymq`, the binary
+
+`--addr` beats `RELAYMQ_ADDR` beats `:7070`. One non-obvious detail:
+
+```go
+srv := &http.Server{
+	Addr: *addr, Handler: api.Handler(),
+	ReadHeaderTimeout: 10 * time.Second,
+}
+// no WriteTimeout: it would cut off a long-polling receive mid-wait
+```
+
+Shutdown order is **HTTP first, then the broker**: stop accepting new requests →
+let in-flight ones finish → stop the queue goroutines. The other order would
+leave live requests talking to dead queues.
+
+The wiring lives in `run(args, env, stdout, stderr) int` so it is testable
+without building a process; `main` is three lines that call it and exit with its
+status.
+
+---
+
+## One request, end to end
+
+`POST /v1/queues/emails/receive?consumer=worker-1&wait=20s`
+
+![The request descending through httpapi, broker, actor and queue, and the response coming back](diagrams/request-path.svg)
+
+1. **mux** matches the route, pulls `emails` from the path.
+2. **handler** reads `consumer`, parses `wait` (capped at 60s), calls
+   `broker.ReceiveWait`.
+3. **broker** finds the actor for `emails`, subscribes to its ready channel, then
+   sends it a command.
+4. **actor goroutine** runs `q.Receive("worker-1")`.
+5. **queue** pops `ready[0]`, sets state `Leased`, increments attempts, sets the
+   deadline, emits `EventReceived`, returns a copy of the body.
+6. Back up through the actor → broker → handler, which writes
+   `{"id":1,"body":{...},"attempt":1,"lease_deadline":"..."}`.
+
+If the queue was empty, step 5 returns nothing and the broker parks on the ready
+channel until a publish fires `signalReady`, the deadline hits, or the client
+disconnects.
+
+---
+
+## Testing
+
+```bash
+go test -race ./...
+```
+
+`-race` is Go's race detector: it instruments memory access and fails the test
+run if two goroutines touch the same memory unsafely. Every test runs under it.
+
+The one that matters most is the **stress test** in `broker_test.go`: 8 producers
+and 12 consumers that randomly ack, nack or abandon, then asserts that every
+message settles as acked or dead exactly once — nothing lost, nothing
+double-acked, none delivered past the attempt limit, and the event counts agree
+with the stats. That last check is only possible because of the
+one-event-per-transition rule.
+
+Others worth knowing about: the stolen-lease race, long-poll wake / timeout /
+cancel, eight consumers racing for one message with exactly one winner, shutdown
+with no leaked goroutines, and the full error-mapping table.

@@ -160,3 +160,23 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** examples/curl.sh was written to demonstrate the late-ack conflict.
 **Learning:** The script read correctly and the broker behaved correctly, but the step labelled "this is the rule that stops two workers both marking one job done" actually printed `not_leased`, not `wrong_consumer`. An expired lease now goes into retry backoff first, so for a couple of hundred milliseconds nobody holds the message and a late ack is refused for the duller reason. The demo was technically passing and pedagogically wrong, and only running it showed that.
 **Rule going forward:** Every example in the README or examples/ is executed against a real broker before it is committed, and the actual output is read — not just the exit code. A doc that is subtly wrong is worse than no doc.
+
+## 2026-12-02 18:23 WAT — [design] Retention would have silently broken the stress test's main assertion
+**Context:** Adding `Config.Retention` so acked messages do not accumulate for the life of the process.
+**Learning:** `Stats()` counted messages by walking the map, so pruning an acked message also decremented `Stats.Acked`. The stress test's central claim — that every published message ends up acked or dead exactly once — compares `Acked + Dead` against the number published. With pruning, that total would start shrinking under the test, and the strongest correctness assertion in the project would have become unreliable in a way that looks like flakiness rather than a design mistake.
+**Rule going forward:** `Stats` is a tally of *outcomes*, not of records still in memory. A pruned ack is counted in `prunedAcked` and added back. Any future retention (dead letters, after persistence) must do the same. More generally: before making state disappear, check what was counting it.
+
+## 2026-12-02 18:23 WAT — [design] The actor pattern is what made reconfiguration a non-problem
+**Context:** PUT on an existing queue had been left as create-or-get, logged PROPOSED, because mutating config that a live goroutine is reading raised questions nobody had answered.
+**Learning:** There was no race to solve. The config lives inside the queue, the queue lives inside one goroutine, and every operation reaches it as a command on that goroutine's channel. A reconfigure is just one more command, so it cannot interleave with an operation reading those settings. The only real question left was semantic — what happens to messages already in flight — and "forward-only" answers it: a consumer has already been told when its lease ends, and moving that deadline underneath it would make the promise a lie.
+**Rule going forward:** When something looks like it needs new synchronisation, check whether it can be expressed as a command on the owning goroutine first. And separate "is this safe?" from "what should it mean?" — here the first question had no content and was hiding the second.
+
+## 2026-12-02 18:23 WAT — [design] A listing endpoint runs on the queue's own goroutine, so its cost is everyone's cost
+**Context:** `GET /dead` returned every dead message with its full body, in one response.
+**Learning:** The obvious complaint is the response size. The real problem is where the work happens: building that listing is a command on the goroutine that owns the queue, so while it copies 50,000 payloads, every publish, receive and ack on that queue is queued behind it. A single operator curling a debug endpoint could stall a production queue. Paging and opt-in bodies are not politeness, they are a throughput property.
+**Rule going forward:** Any new read endpoint is bounded before it ships — a page size and a cursor — and copies only what it returns. When adding anything to the actor's command path, ask what it costs the callers waiting behind it, not just the caller asking for it.
+
+## 2026-12-02 18:23 WAT — [process] Write the test assertion as a sentence first
+**Context:** A new test for forward-only reconfiguration.
+**Learning:** I wrote `if got := after.Sub(before); got > -time.Minute == false`, which is a double negative wrapped in operator precedence. It failed, and the failure message ("not shorter than the old one") contradicted the delta it printed (-59m59s, which is obviously shorter), so the test looked like it had found a bug in the code rather than in itself. Several minutes went to reading the implementation before reading the assertion.
+**Rule going forward:** State the condition the way you would say it out loud — "the new deadline must be far earlier" — then write that, and make the failure message print the number alongside what was expected of it. An assertion you have to parse is an assertion that will mislead you under pressure.

@@ -2,6 +2,7 @@ package queue
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -491,8 +492,8 @@ func TestDeadMessagesListing(t *testing.T) {
 	const maxAttempts = 2
 	q, clk, _ := newReliabilityQueue(t, Config{MaxAttempts: maxAttempts, BackoffBase: time.Second})
 
-	if got := q.DeadMessages(); len(got) != 0 {
-		t.Errorf("empty queue listed %d dead messages", len(got))
+	if got := q.DeadMessages(DeadQuery{}); len(got.Messages) != 0 {
+		t.Errorf("empty queue listed %d dead messages", len(got.Messages))
 	}
 
 	first := killMessage(t, q, clk, "first", maxAttempts)
@@ -501,9 +502,16 @@ func TestDeadMessagesListing(t *testing.T) {
 	// A live message must not appear in the listing.
 	q.Publish([]byte("alive"))
 
-	dead := q.DeadMessages()
+	page := q.DeadMessages(DeadQuery{IncludeBodies: true})
+	dead := page.Messages
 	if len(dead) != 2 {
 		t.Fatalf("listed %d dead messages, want 2", len(dead))
+	}
+	if page.Total != 2 {
+		t.Errorf("page.Total = %d, want 2", page.Total)
+	}
+	if page.NextAfter != 0 {
+		t.Errorf("page.NextAfter = %s on a complete listing, want 0", page.NextAfter)
 	}
 	if dead[0].ID != first || dead[1].ID != second {
 		t.Errorf("listing order = %s, %s; want %s, %s (oldest first)", dead[0].ID, dead[1].ID, first, second)
@@ -528,10 +536,10 @@ func TestDeadMessagesBodyIsACopy(t *testing.T) {
 	q, clk, _ := newReliabilityQueue(t, Config{MaxAttempts: 1})
 	id := killMessage(t, q, clk, "payload", 1)
 
-	listed := q.DeadMessages()
+	listed := q.DeadMessages(DeadQuery{IncludeBodies: true}).Messages
 	copy(listed[0].Body, "MUTATED")
 
-	again := q.DeadMessages()
+	again := q.DeadMessages(DeadQuery{IncludeBodies: true}).Messages
 	if string(again[0].Body) != "payload" {
 		t.Errorf("body = %q after a caller mutated the listing, want %q", again[0].Body, "payload")
 	}
@@ -549,7 +557,7 @@ func TestDeadCauseDistinguishesExpiryFromNack(t *testing.T) {
 		t.Fatalf("ExpireLeases() = %d, want 1", n)
 	}
 
-	dead := q.DeadMessages()
+	dead := q.DeadMessages(DeadQuery{IncludeBodies: true}).Messages
 	if len(dead) != 1 {
 		t.Fatalf("listed %d dead messages, want 1", len(dead))
 	}
@@ -600,8 +608,8 @@ func TestRequeueDeadRevivesWithFreshAttempts(t *testing.T) {
 	}
 
 	// It is out of the dead listing.
-	if got := q.DeadMessages(); len(got) != 0 {
-		t.Errorf("listing still shows %d dead messages", len(got))
+	if got := q.DeadMessages(DeadQuery{}); len(got.Messages) != 0 {
+		t.Errorf("listing still shows %d dead messages", len(got.Messages))
 	}
 }
 
@@ -746,5 +754,240 @@ func TestDelayedSliceDoesNotLeak(t *testing.T) {
 	}
 	if len(q.delayed) != 0 {
 		t.Errorf("delayed holds %d once everything is promoted, want 0", len(q.delayed))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Retention
+// ---------------------------------------------------------------------------
+
+func TestRetentionForgetsAckedMessages(t *testing.T) {
+	q, clk, _ := newReliabilityQueue(t, Config{Retention: time.Minute, BackoffBase: -1})
+
+	id := q.Publish([]byte("done"))
+	d, ok := q.Receive("c1")
+	if !ok || d.ID != id {
+		t.Fatalf("Receive = %v, %v", d.ID, ok)
+	}
+	if err := q.Ack(id, "c1"); err != nil {
+		t.Fatalf("Ack: %v", err)
+	}
+
+	// Inside the window it is still held.
+	clk.Advance(30 * time.Second)
+	if got := q.Sweep(); got.Retired != 0 {
+		t.Errorf("retired %d messages inside the retention window, want 0", got.Retired)
+	}
+	if _, held := q.messages[id]; !held {
+		t.Error("the message was dropped inside its retention window")
+	}
+
+	// Past the window it is forgotten.
+	clk.Advance(31 * time.Second)
+	if got := q.Sweep(); got.Retired != 1 {
+		t.Errorf("retired = %d, want 1 once the window elapsed", got.Retired)
+	}
+	if _, held := q.messages[id]; held {
+		t.Error("the message is still held past its retention window")
+	}
+
+	// Stats is a tally of outcomes, not of records still in memory, so the
+	// ack still counts. Otherwise published == acked + dead would stop holding
+	// the moment retention kicked in.
+	if got := q.Stats(); got.Acked != 1 {
+		t.Errorf("Stats().Acked = %d after pruning, want 1", got.Acked)
+	}
+}
+
+func TestRetentionKeepsDeadLetters(t *testing.T) {
+	q, clk, _ := newReliabilityQueue(t, Config{MaxAttempts: 1, Retention: time.Second, BackoffBase: -1})
+
+	id := killMessage(t, q, clk, "poison", 1)
+
+	clk.Advance(time.Hour)
+	if got := q.Sweep(); got.Retired != 0 {
+		t.Errorf("retired = %d, want 0: dead letters must survive retention", got.Retired)
+	}
+	if _, held := q.messages[id]; !held {
+		t.Fatal("the dead letter was pruned; an operator could never find or requeue it")
+	}
+	if page := q.DeadMessages(DeadQuery{}); len(page.Messages) != 1 {
+		t.Errorf("dead listing holds %d messages, want 1", len(page.Messages))
+	}
+	if err := q.RequeueDead(id); err != nil {
+		t.Errorf("RequeueDead after a long wait: %v", err)
+	}
+}
+
+func TestNegativeRetentionKeepsEverything(t *testing.T) {
+	q, clk, _ := newReliabilityQueue(t, Config{Retention: -1, BackoffBase: -1})
+
+	id := q.Publish([]byte("done"))
+	if _, ok := q.Receive("c1"); !ok {
+		t.Fatal("Receive failed")
+	}
+	if err := q.Ack(id, "c1"); err != nil {
+		t.Fatalf("Ack: %v", err)
+	}
+
+	clk.Advance(365 * 24 * time.Hour)
+	if got := q.Sweep(); got.Retired != 0 {
+		t.Errorf("retired = %d with retention disabled, want 0", got.Retired)
+	}
+	if _, held := q.messages[id]; !held {
+		t.Error("a message was pruned with retention disabled")
+	}
+}
+
+func TestRetentionPrunesInAckOrder(t *testing.T) {
+	q, clk, _ := newReliabilityQueue(t, Config{Retention: time.Minute, BackoffBase: -1})
+
+	ackAt := func(body string, advance time.Duration) MessageID {
+		t.Helper()
+		id := q.Publish([]byte(body))
+		if _, ok := q.Receive("c1"); !ok {
+			t.Fatalf("Receive for %s failed", body)
+		}
+		clk.Advance(advance)
+		if err := q.Ack(id, "c1"); err != nil {
+			t.Fatalf("Ack %s: %v", body, err)
+		}
+		return id
+	}
+
+	first := ackAt("first", 0)
+	second := ackAt("second", 40*time.Second)
+
+	// 50s after the first ack, 10s after the second: only the first is out.
+	clk.Advance(50 * time.Second)
+	if got := q.Sweep(); got.Retired != 1 {
+		t.Fatalf("retired = %d, want 1", got.Retired)
+	}
+	if _, held := q.messages[first]; held {
+		t.Error("the older message survived its window")
+	}
+	if _, held := q.messages[second]; !held {
+		t.Error("the newer message was pruned before its window elapsed")
+	}
+
+	// The settled list must not keep a stale entry for the pruned message.
+	if len(q.settled) != 1 || q.settled[0] != second {
+		t.Errorf("settled = %v, want just %s", q.settled, second)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Reconfigure
+// ---------------------------------------------------------------------------
+
+func TestReconfigureIsForwardOnly(t *testing.T) {
+	q, clk, _ := newReliabilityQueue(t, Config{LeaseTimeout: time.Hour, BackoffBase: -1})
+
+	id := q.Publish([]byte("in flight"))
+	before, ok := q.Receive("c1")
+	if !ok {
+		t.Fatal("Receive failed")
+	}
+
+	q.Reconfigure(Config{LeaseTimeout: time.Second, MaxAttempts: 2, BackoffBase: -1})
+
+	// The in-flight lease keeps the deadline its consumer was promised.
+	if got := q.messages[id].leaseUntil; !got.Equal(before.LeaseDeadline) {
+		t.Errorf("existing lease moved to %s, want it left at %s", got, before.LeaseDeadline)
+	}
+	clk.Advance(2 * time.Second)
+	if n := q.ExpireLeases(); n != 0 {
+		t.Errorf("expired %d leases, want 0: the old deadline is still an hour away", n)
+	}
+
+	// The next delivery gets the new timeout.
+	next := q.Publish([]byte("after"))
+	after, ok := q.Receive("c2")
+	if !ok || after.ID != next {
+		t.Fatalf("Receive = %v, %v", after.ID, ok)
+	}
+	if want := clk.Now().Add(time.Second); !after.LeaseDeadline.Equal(want) {
+		t.Errorf("new lease deadline = %s, want %s", after.LeaseDeadline, want)
+	}
+}
+
+func TestReconfigureKeepsWiringAndFillsDefaults(t *testing.T) {
+	q, clk, sink := newReliabilityQueue(t, Config{LeaseTimeout: time.Hour})
+
+	got := q.Reconfigure(Config{MaxAttempts: 3})
+
+	if got.LeaseTimeout != DefaultLeaseTimeout {
+		t.Errorf("lease timeout = %s, want the %s default for an omitted field", got.LeaseTimeout, DefaultLeaseTimeout)
+	}
+	if got.MaxAttempts != 3 {
+		t.Errorf("max attempts = %d, want 3", got.MaxAttempts)
+	}
+
+	// The clock and sink are wiring, not settings: they must survive.
+	id := q.Publish([]byte("x"))
+	if drained := sink.drain(); len(drained) != 1 || drained[0].MessageID != id {
+		t.Fatalf("events after reconfigure = %+v, want one publish for %s", drained, id)
+	}
+	if _, ok := q.Receive("c1"); !ok {
+		t.Fatal("Receive failed")
+	}
+	if want := clk.Now().Add(DefaultLeaseTimeout); !q.messages[id].leaseUntil.Equal(want) {
+		t.Errorf("the reconfigured queue is not using the injected clock (deadline %s, want %s)", q.messages[id].leaseUntil, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Dead-letter paging
+// ---------------------------------------------------------------------------
+
+func TestDeadMessagesPaging(t *testing.T) {
+	const maxAttempts = 1
+	q, clk, _ := newReliabilityQueue(t, Config{MaxAttempts: maxAttempts, BackoffBase: -1})
+
+	want := make([]MessageID, 0, 5)
+	for i := 0; i < 5; i++ {
+		want = append(want, killMessage(t, q, clk, "poison", maxAttempts))
+	}
+
+	var seen []MessageID
+	query := DeadQuery{Limit: 2}
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("paging did not terminate")
+		}
+		page := q.DeadMessages(query)
+		if page.Total != 5 {
+			t.Errorf("Total = %d on page %d, want 5 every time", page.Total, pages)
+		}
+		if len(page.Messages) > 2 {
+			t.Fatalf("page held %d messages, want at most the limit of 2", len(page.Messages))
+		}
+		for _, m := range page.Messages {
+			if m.Body != nil {
+				t.Errorf("message %s carried a body without IncludeBodies", m.ID)
+			}
+			seen = append(seen, m.ID)
+		}
+		if page.NextAfter == 0 {
+			break
+		}
+		query.After = page.NextAfter
+	}
+
+	if !slices.Equal(seen, want) {
+		t.Errorf("paged listing = %v, want %v", seen, want)
+	}
+}
+
+func TestDeadMessagesLimitIsClamped(t *testing.T) {
+	q, _, _ := newReliabilityQueue(t, Config{})
+
+	if got := q.DeadMessages(DeadQuery{Limit: MaxDeadPageLimit + 1}); got.Total != 0 {
+		t.Errorf("Total = %d on an empty queue, want 0", got.Total)
+	}
+	// An over-large limit must be clamped rather than rejected, so a client
+	// asking for everything gets a bounded page instead of an error.
+	if got := q.DeadMessages(DeadQuery{Limit: 1 << 30}); got.Messages == nil {
+		t.Error("an over-large limit returned a nil page")
 	}
 }

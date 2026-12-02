@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 400" width="880" height="400" role="img" aria-label="Short polling wastes requests and adds latency; long polling does neither">
+  <rect width="880" height="400" fill="#0A0A0A"/>
+  <text x="40" y="38" fill="#F5F5F5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" font-weight="600">Short polling vs long polling</text>
+
+  <text x="40" y="82" fill="#F04438" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Short polling &#8212; ask every 200ms</text>
+  <line x1="40" y1="130" x2="820" y2="130" stroke="#262626" stroke-width="2"/>
+  <g fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="10" text-anchor="middle">
+    <circle cx="100" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="100" y="152">204</text>
+    <circle cx="170" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="170" y="152">204</text>
+    <circle cx="240" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="240" y="152">204</text>
+    <circle cx="310" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="310" y="152">204</text>
+    <circle cx="380" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="380" y="152">204</text>
+    <circle cx="450" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="450" y="152">204</text>
+    <circle cx="520" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="520" y="152">204</text>
+    <circle cx="660" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="660" y="152">204</text>
+    <circle cx="730" cy="130" r="5" fill="#262626" stroke="#8A8A8A"/><text x="730" y="152">204</text>
+  </g>
+  <line x1="565" y1="114" x2="565" y2="146" stroke="#FF6A00" stroke-width="2"/>
+  <text x="565" y="108" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="11" text-anchor="middle">message published</text>
+  <circle cx="590" cy="130" r="6" fill="#3FB950"/>
+  <text x="590" y="152" fill="#3FB950" font-family="ui-monospace, Menlo, monospace" font-size="10" text-anchor="middle">200</text>
+  <path d="M567 172 L588 172" stroke="#F04438" stroke-width="1.5"/>
+  <text x="600" y="176" fill="#F04438" font-family="system-ui, sans-serif" font-size="11">up to 200ms late</text>
+  <text x="40" y="196" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">Nine requests to deliver one message. Poll faster for lower latency and you pay more waste. Both numbers get worse together.</text>
+
+  <line x1="40" y1="222" x2="840" y2="222" stroke="#262626"/>
+
+  <text x="40" y="258" fill="#3FB950" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Long polling &#8212; ask once, with wait=20s</text>
+  <line x1="40" y1="306" x2="820" y2="306" stroke="#262626" stroke-width="2"/>
+  <circle cx="100" cy="306" r="5" fill="#FF6A00"/>
+  <rect x="100" y="300" width="465" height="12" fill="#FF6A00" opacity="0.2"/>
+  <text x="100" y="294" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="11">one request, held open</text>
+  <text x="330" y="330" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">the goroutine is parked &#8212; ~2KB of memory, zero CPU</text>
+  <line x1="565" y1="290" x2="565" y2="322" stroke="#FF6A00" stroke-width="2"/>
+  <text x="565" y="284" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="11" text-anchor="middle">message published</text>
+  <circle cx="570" cy="306" r="6" fill="#3FB950"/>
+  <text x="586" y="310" fill="#3FB950" font-family="ui-monospace, Menlo, monospace" font-size="11">200, instantly</text>
+  <text x="40" y="364" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">One request covers 20 seconds of waiting. If nothing arrives by then: </text>
+  <text x="470" y="364" fill="#D4D4D4" font-family="ui-monospace, Menlo, monospace" font-size="11">204 No Content</text>
+  <text x="568" y="364" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11"> &#8212; not an error, just &#8220;nothing yet&#8221;. Ask again.</text>
+</svg>

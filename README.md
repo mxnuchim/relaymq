@@ -108,7 +108,7 @@ first publish.
 |---|---|
 | `GET /v1/queues` | All queues with config and stats. |
 | `GET /v1/queues/{name}` | One queue's config and stats. `404` if unknown. |
-| `PUT /v1/queues/{name}` | Create a queue. `201` if created, `200` if it already existed. |
+| `PUT /v1/queues/{name}` | Create or reconfigure a queue. `201` if created, `200` if it already existed. |
 
 `PUT` body — every field optional; `0` means "use the default", and a negative
 value switches the feature off:
@@ -119,12 +119,21 @@ value switches the feature off:
   "max_attempts": 5,
   "backoff_base_ms": 1000,
   "backoff_max_ms": 300000,
-  "dedupe_window_ms": 300000
+  "dedupe_window_ms": 300000,
+  "retention_ms": 600000
 }
 ```
 
-Creating an existing queue does **not** reconfigure it; it returns the current
-config unchanged.
+`retention_ms` is how long an acked message stays queryable before it is
+forgotten. Dead letters are never pruned automatically.
+
+**On an existing queue, `PUT` reconfigures it, forward-only.** The new settings
+govern decisions made from then on: a message already leased keeps the deadline
+its consumer was promised, and a message already in backoff keeps the time it
+was scheduled for. Nothing is recomputed retroactively, so two messages in
+flight at the same moment can be governed by different settings. An omitted
+field takes its default, exactly as it does at creation — `PUT` replaces the
+config, it does not merge into it.
 
 ### Publishing
 
@@ -171,12 +180,24 @@ Each takes `{"consumer":"ID"}` — the consumer holding the lease.
 
 | | |
 |---|---|
-| `GET /v1/queues/{name}/dead` | List dead-lettered messages, oldest first. |
+| `GET /v1/queues/{name}/dead` | List dead-lettered messages, oldest first, one page at a time. |
 | `POST /v1/queues/{name}/dead/{id}/requeue` | Send one back to `ready` with a fresh attempt count. `204`. |
 
+Query parameters: `limit` (default 100, max 1000), `after` (a message id — pass
+back the previous page's `next_after`), and `include_bodies=true`.
+
 ```json
-{"messages":[{"id":3,"body":{...},"attempts":5,"cause":"lease_expired","dead_since":"..."}]}
+{
+  "messages": [{"id":3,"attempts":5,"cause":"lease_expired","dead_since":"..."}],
+  "total": 2,
+  "next_after": 3
+}
 ```
+
+`next_after` is absent on the last page, which is how you know you have seen
+everything. Bodies are omitted unless you ask for them: the listing is built on
+the goroutine that owns the queue, so copying every payload would stall every
+producer and consumer on it.
 
 ### Errors
 
@@ -195,6 +216,15 @@ Every failure uses one envelope:
 | 409 | `wrong_consumer` | Leased, but to someone else. |
 | 409 | `not_dead` | Requeue was asked for on a message that is not dead-lettered. |
 | 503 | `shutting_down` | The broker is stopping. |
+
+## Documentation
+
+| | |
+|---|---|
+| **[docs/CONCEPTS.md](docs/CONCEPTS.md)** | The whole thing from first principles, with diagrams. Queues, leases, the state machine, concurrency, channels, the actor pattern, long polling, and how to deploy the binary. No assumed knowledge. |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | What the code is and where. The four layers, the real code from each, one request traced end to end. |
+| **[docs/DECISIONS.md](docs/DECISIONS.md)** | Every design decision, why, and what it cost. |
+| **[docs/ROADMAP.md](docs/ROADMAP.md)** | Where this is and what is next. |
 
 ## Configuration
 
@@ -222,4 +252,5 @@ Layout:
 | `internal/queue` | The message state machine. Pure, single-threaded, no I/O. |
 | `internal/broker` | One goroutine owns each queue; commands arrive over channels. |
 | `internal/httpapi` | The JSON API. |
+| `docs/` | Concepts, architecture, decisions, roadmap. |
 | `journal/` | Design decisions, execution log and learnings. Read it before changing anything. |

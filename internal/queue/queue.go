@@ -57,6 +57,19 @@ const (
 
 	// DefaultDedupeWindow is how long a dedupe key is remembered.
 	DefaultDedupeWindow = 5 * time.Minute
+
+	// DefaultRetention is how long an acked message stays queryable before
+	// the sweep forgets it. Without a retention window the queue would hold
+	// every message it has ever settled for the life of the process.
+	DefaultRetention = 10 * time.Minute
+)
+
+// Page sizes for DeadMessages. A listing is built on the goroutine that owns
+// the queue, so an unbounded one would block every producer and consumer on
+// that queue while it ran.
+const (
+	DefaultDeadPageLimit = 100
+	MaxDeadPageLimit     = 1000
 )
 
 // Config holds the queue's options.
@@ -112,6 +125,14 @@ type Config struct {
 	// negative to disable deduplication.
 	DedupeWindow time.Duration
 
+	// Retention is how long an acked message stays queryable before Sweep
+	// forgets it. Defaults to DefaultRetention; set it negative to keep acked
+	// messages for the life of the process.
+	//
+	// Only acked messages are pruned. A dead letter is the thing an operator
+	// needs to find and requeue, so it stays until they do.
+	Retention time.Duration
+
 	// Events receives one event per successful transition. Defaults to a sink
 	// that discards them.
 	Events EventSink
@@ -146,6 +167,9 @@ func (c Config) withDefaults() Config {
 	}
 	if c.DedupeWindow == 0 {
 		c.DedupeWindow = DefaultDedupeWindow
+	}
+	if c.Retention == 0 {
+		c.Retention = DefaultRetention
 	}
 	if c.Jitter == nil {
 		c.Jitter = fullJitter
@@ -263,6 +287,19 @@ type Queue struct {
 	// StateDelayed, each exactly once. Only PromoteDelayed removes from it;
 	// Publish and endLease append to it.
 	delayed []MessageID
+
+	// settled holds the IDs of acked messages in the order they were acked,
+	// which is also retention order. Pruning therefore only has to look at
+	// the front of this slice instead of scanning every message.
+	//
+	// Invariant: settled contains exactly the IDs of messages in StateAcked
+	// that have not yet been pruned, each exactly once, oldest first.
+	settled []MessageID
+
+	// prunedAcked counts messages dropped by retention, so Stats keeps
+	// reporting a cumulative tally of outcomes rather than a count of records
+	// that happen to still be in memory.
+	prunedAcked int
 
 	// dedupe maps a publish dedupe key to the message it first created.
 	// Entries older than Config.DedupeWindow are pruned by Sweep.
@@ -438,6 +475,7 @@ func (q *Queue) Ack(id MessageID, consumerID string) error {
 	m.consumerID = ""
 	m.leaseUntil = time.Time{}
 	m.settledAt = now
+	q.settled = append(q.settled, id)
 
 	q.cfg.Events.Emit(Event{
 		Type:       EventAcked,
@@ -524,6 +562,10 @@ func (q *Queue) Stats() Stats {
 			s.Delayed++
 		}
 	}
+	// Acked is a tally of outcomes, not of records still held, so messages
+	// dropped by retention still count. Otherwise the total would shrink
+	// under the caller and "published == acked + dead" would stop holding.
+	s.Acked += q.prunedAcked
 	return s
 }
 
@@ -675,6 +717,10 @@ type SweepResult struct {
 	LeasesExpired int
 	Promoted      int
 	DedupePruned  int
+
+	// Retired counts acked messages dropped because their retention window
+	// elapsed.
+	Retired int
 }
 
 // Sweep runs every time-driven task: promote delayed messages whose timer has
@@ -687,8 +733,65 @@ func (q *Queue) Sweep() SweepResult {
 		Promoted:      q.PromoteDelayed(),
 		LeasesExpired: q.ExpireLeases(),
 		DedupePruned:  q.pruneDedupe(),
+		Retired:       q.pruneSettled(),
 	}
 }
+
+// pruneSettled forgets acked messages whose retention window has passed.
+//
+// Only acked messages are pruned. Dead letters stay until an operator deals
+// with them: they are the whole point of the dead-letter queue, and dropping
+// one silently would lose the only record that work failed.
+//
+// Pruning is a prefix scan, not a full one. settled is in ack order, which is
+// retention order, so the expired entries are always at the front and the
+// first message still inside its window ends the pass.
+func (q *Queue) pruneSettled() int {
+	if q.cfg.Retention <= 0 {
+		return 0
+	}
+
+	now := q.cfg.Clock.Now()
+	cut, pruned := 0, 0
+	for _, id := range q.settled {
+		m, ok := q.messages[id]
+		if ok && now.Sub(m.settledAt) < q.cfg.Retention {
+			break
+		}
+		if ok {
+			delete(q.messages, id)
+			q.prunedAcked++
+			pruned++
+		}
+		cut++
+	}
+	q.settled = q.settled[cut:]
+	return pruned
+}
+
+// Reconfigure replaces the queue's tunable settings and returns the resolved
+// config. Zero fields take their defaults, exactly as they do at creation.
+//
+// Forward-only: the new settings govern decisions made from here on. A message
+// already leased keeps the deadline it was given, and a message already in
+// backoff keeps the time it was scheduled for. Nothing is recomputed
+// retroactively, because a consumer has already been told when its lease ends
+// and moving that deadline underneath it would turn that promise into a lie.
+//
+// Clock, Jitter and Events are wiring rather than settings, so they carry over
+// unless the caller supplies a Jitter of its own.
+func (q *Queue) Reconfigure(cfg Config) Config {
+	cfg.Clock = q.cfg.Clock
+	cfg.Events = q.cfg.Events
+	if cfg.Jitter == nil {
+		cfg.Jitter = q.cfg.Jitter
+	}
+	q.cfg = cfg.withDefaults()
+	return q.cfg
+}
+
+// Config returns the queue's resolved configuration.
+func (q *Queue) Config() Config { return q.cfg }
 
 // PromoteDelayed moves every Delayed message whose time has come to Ready, and
 // returns how many it moved.
@@ -765,7 +868,9 @@ func (q *Queue) pruneDedupe() int {
 
 // DeadMessage is one dead-lettered message, as reported to an operator.
 type DeadMessage struct {
-	ID        MessageID
+	ID MessageID
+
+	// Body is set only when DeadQuery.IncludeBodies was true.
 	Body      []byte
 	Attempts  int
 	Cause     Cause
@@ -773,28 +878,88 @@ type DeadMessage struct {
 	DedupeKey string
 }
 
-// DeadMessages lists the dead-lettered messages, oldest first.
+// DeadQuery bounds a dead-letter listing.
+type DeadQuery struct {
+	// After returns only messages with an ID greater than this one, so a
+	// client pages by passing back the previous page's NextAfter. Zero starts
+	// at the beginning.
+	After MessageID
+
+	// Limit caps the page size. Zero means DefaultDeadPageLimit; anything
+	// above MaxDeadPageLimit is clamped to it.
+	Limit int
+
+	// IncludeBodies fills in each entry's Body. Off by default: the body is
+	// the largest part of a message, and the common case is finding out what
+	// died rather than reading it.
+	IncludeBodies bool
+}
+
+// DeadPage is one page of dead-lettered messages.
+type DeadPage struct {
+	Messages []DeadMessage
+
+	// NextAfter is the After value for the next page, or zero when this page
+	// is the last one.
+	NextAfter MessageID
+
+	// Total is how many dead messages the queue holds altogether.
+	Total int
+}
+
+// DeadMessages lists dead-lettered messages, oldest first, one page at a time.
 //
 // This is the dead-letter queue: not a separate queue, just the messages in
 // StateDead. Keeping them in place means a requeue needs no transfer and the
-// message keeps its ID and history.
-func (q *Queue) DeadMessages() []DeadMessage {
-	out := make([]DeadMessage, 0)
-	for _, m := range q.messages {
-		if m.state != StateDead {
+// message keeps its ID and its history.
+//
+// Paging and the opt-in bodies are not politeness. This runs on the goroutine
+// that owns the queue, so the cost of building the answer is paid by every
+// producer and consumer waiting behind it: an unbounded listing of 50,000 dead
+// letters with their payloads would stall the whole queue while it copied.
+// Only the entries on the page are copied.
+func (q *Queue) DeadMessages(query DeadQuery) DeadPage {
+	limit := query.Limit
+	if limit <= 0 {
+		limit = DefaultDeadPageLimit
+	}
+	if limit > MaxDeadPageLimit {
+		limit = MaxDeadPageLimit
+	}
+
+	ids := make([]MessageID, 0)
+	for id, m := range q.messages {
+		if m.state == StateDead {
+			ids = append(ids, id)
+		}
+	}
+	// Go randomises map iteration order, so the order has to be imposed here.
+	slices.Sort(ids)
+
+	page := DeadPage{Messages: make([]DeadMessage, 0), Total: len(ids)}
+	for _, id := range ids {
+		if id <= query.After {
 			continue
 		}
-		out = append(out, DeadMessage{
+		if len(page.Messages) == limit {
+			page.NextAfter = page.Messages[limit-1].ID
+			break
+		}
+
+		m := q.messages[id]
+		entry := DeadMessage{
 			ID:        m.id,
-			Body:      cloneBody(m.body),
 			Attempts:  m.attempts,
 			Cause:     m.cause,
 			DeadSince: m.settledAt,
 			DedupeKey: m.dedupeKey,
-		})
+		}
+		if query.IncludeBodies {
+			entry.Body = cloneBody(m.body)
+		}
+		page.Messages = append(page.Messages, entry)
 	}
-	slices.SortFunc(out, func(a, b DeadMessage) int { return int(a.ID) - int(b.ID) })
-	return out
+	return page
 }
 
 // RequeueDead sends a dead-lettered message back to Ready with a fresh attempt

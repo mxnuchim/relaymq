@@ -32,6 +32,10 @@ type QueueConfig struct {
 	// DedupeWindow is how long a publish dedupe key is remembered. Negative
 	// disables deduplication.
 	DedupeWindow time.Duration
+
+	// Retention is how long an acked message stays queryable. Negative keeps
+	// acked messages for the life of the process.
+	Retention time.Duration
 }
 
 // QueueSnapshot is one queue's reportable state.
@@ -144,16 +148,37 @@ func (b *Broker) CreateQueue(name string, cfg QueueConfig) (QueueConfig, bool, e
 		return QueueConfig{}, false, ErrShutdown
 	}
 	if existing, ok := b.queues[name]; ok {
-		return existing.config, false, nil
+		resolved := b.resolve(cfg)
+
+		// Forward-only reconfiguration: the new settings govern decisions made
+		// from here on, and nothing already in flight is recomputed. A leased
+		// message keeps the deadline its consumer was promised, and a message
+		// in backoff keeps the time it was scheduled for.
+		//
+		// This is safe without any locking of its own because the config lives
+		// inside the owning goroutine: a reconfigure is just another command
+		// in the same queue of commands, so it cannot interleave with an
+		// operation that is reading those settings.
+		qc := queueConfig(resolved)
+		if err := existing.do(b.ctx, func(q *queue.Queue) {
+			q.Reconfigure(qc)
+		}); err != nil {
+			return QueueConfig{}, false, err
+		}
+
+		existing.config = resolved
+		return resolved, false, nil
 	}
 
 	a := b.startQueue(name, cfg)
 	return a.config, true, nil
 }
 
-// startQueue creates and registers a queue. The caller must hold b.mu.
-func (b *Broker) startQueue(name string, cfg QueueConfig) *actor {
-	resolved := QueueConfig{
+// resolve fills a caller's config in from the broker defaults and then the
+// package defaults, so every layer gets a say and the last word is a sensible
+// value rather than a zero.
+func (b *Broker) resolve(cfg QueueConfig) QueueConfig {
+	return QueueConfig{
 		LeaseTimeout: firstDuration(cfg.LeaseTimeout, b.opts.Defaults.LeaseTimeout, queue.DefaultLeaseTimeout),
 		MaxAttempts:  firstInt(cfg.MaxAttempts, b.opts.Defaults.MaxAttempts, queue.DefaultMaxAttempts),
 
@@ -162,17 +187,32 @@ func (b *Broker) startQueue(name string, cfg QueueConfig) *actor {
 		BackoffBase:  firstSignedDuration(cfg.BackoffBase, b.opts.Defaults.BackoffBase, queue.DefaultBackoffBase),
 		BackoffMax:   firstDuration(cfg.BackoffMax, b.opts.Defaults.BackoffMax, queue.DefaultBackoffMax),
 		DedupeWindow: firstSignedDuration(cfg.DedupeWindow, b.opts.Defaults.DedupeWindow, queue.DefaultDedupeWindow),
+		Retention:    firstSignedDuration(cfg.Retention, b.opts.Defaults.Retention, queue.DefaultRetention),
 	}
+}
 
-	a := newActor(b.ctx, name, queue.Config{
+// queueConfig converts a resolved QueueConfig into the settings half of a
+// queue.Config. The wiring half (Clock, Events) is filled in by the caller.
+func queueConfig(resolved QueueConfig) queue.Config {
+	return queue.Config{
 		LeaseTimeout: resolved.LeaseTimeout,
 		MaxAttempts:  resolved.MaxAttempts,
 		BackoffBase:  resolved.BackoffBase,
 		BackoffMax:   resolved.BackoffMax,
 		DedupeWindow: resolved.DedupeWindow,
-		Clock:        b.opts.Clock,
-		Events:       nil, // newActor wraps b.opts.Events for readiness signals
-	}, b.opts.SweepInterval, b.opts.Events)
+		Retention:    resolved.Retention,
+	}
+}
+
+// startQueue creates and registers a queue. The caller must hold b.mu.
+func (b *Broker) startQueue(name string, cfg QueueConfig) *actor {
+	resolved := b.resolve(cfg)
+
+	qc := queueConfig(resolved)
+	qc.Clock = b.opts.Clock
+	qc.Events = nil // newActor wraps b.opts.Events for readiness signals
+
+	a := newActor(b.ctx, name, qc, b.opts.SweepInterval, b.opts.Events)
 
 	a.config = resolved
 	b.queues[name] = a
@@ -341,17 +381,17 @@ func (b *Broker) Extend(ctx context.Context, name string, id queue.MessageID, co
 }
 
 // DeadMessages lists a queue's dead-lettered messages, oldest first.
-func (b *Broker) DeadMessages(ctx context.Context, name string) ([]queue.DeadMessage, error) {
+func (b *Broker) DeadMessages(ctx context.Context, name string, query queue.DeadQuery) (queue.DeadPage, error) {
 	a, err := b.queueFor(name, false)
 	if err != nil {
-		return nil, err
+		return queue.DeadPage{}, err
 	}
 
-	var out []queue.DeadMessage
+	var out queue.DeadPage
 	if err := a.do(ctx, func(q *queue.Queue) {
-		out = q.DeadMessages()
+		out = q.DeadMessages(query)
 	}); err != nil {
-		return nil, err
+		return queue.DeadPage{}, err
 	}
 	return out, nil
 }

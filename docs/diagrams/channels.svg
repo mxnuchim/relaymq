@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 400" width="880" height="400" role="img" aria-label="A send wakes one waiter; closing a channel wakes all of them">
+  <rect width="880" height="400" fill="#0A0A0A"/>
+  <text x="40" y="38" fill="#F5F5F5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" font-weight="600">A send wakes one. A close wakes everyone.</text>
+  <text x="40" y="60" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">This is why the long-poll wakeup is a close, not a send: one publish must wake every parked consumer so they can race for it.</text>
+
+  <rect x="40" y="84" width="380" height="286" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="112" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="13">ch &lt;- struct{}{}</text>
+  <text x="60" y="132" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">a send</text>
+  <circle cx="110" cy="190" r="20" fill="#1A1A1A" stroke="#3FB950" stroke-width="2"/>
+  <text x="110" y="195" fill="#3FB950" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">wakes</text>
+  <circle cx="190" cy="190" r="20" fill="#1A1A1A" stroke="#262626"/>
+  <text x="190" y="195" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">waits</text>
+  <circle cx="270" cy="190" r="20" fill="#1A1A1A" stroke="#262626"/>
+  <text x="270" y="195" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">waits</text>
+  <circle cx="350" cy="190" r="20" fill="#1A1A1A" stroke="#262626"/>
+  <text x="350" y="195" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">waits</text>
+  <text x="60" y="250" fill="#F04438" font-family="system-ui, sans-serif" font-size="12">Only one waiter wakes.</text>
+  <text x="60" y="272" fill="#F04438" font-family="system-ui, sans-serif" font-size="12">And if nobody is waiting yet, the</text>
+  <text x="60" y="290" fill="#F04438" font-family="system-ui, sans-serif" font-size="12">signal is lost entirely.</text>
+  <text x="60" y="326" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">Nine consumers would sit there for their</text>
+  <text x="60" y="344" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">full 20 seconds with a message available.</text>
+
+  <rect x="450" y="84" width="390" height="286" rx="8" fill="#121212" stroke="#3FB950"/>
+  <text x="470" y="112" fill="#3FB950" font-family="ui-monospace, Menlo, monospace" font-size="13">close(ch)</text>
+  <text x="470" y="132" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">a close</text>
+  <circle cx="522" cy="190" r="20" fill="#1A1A1A" stroke="#3FB950" stroke-width="2"/>
+  <text x="522" y="195" fill="#3FB950" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">wakes</text>
+  <circle cx="602" cy="190" r="20" fill="#1A1A1A" stroke="#3FB950" stroke-width="2"/>
+  <text x="602" y="195" fill="#3FB950" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">wakes</text>
+  <circle cx="682" cy="190" r="20" fill="#1A1A1A" stroke="#3FB950" stroke-width="2"/>
+  <text x="682" y="195" fill="#3FB950" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">wakes</text>
+  <circle cx="762" cy="190" r="20" fill="#1A1A1A" stroke="#3FB950" stroke-width="2"/>
+  <text x="762" y="195" fill="#3FB950" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">wakes</text>
+  <text x="470" y="250" fill="#3FB950" font-family="system-ui, sans-serif" font-size="12">Every waiter wakes, now and later.</text>
+  <text x="470" y="286" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">A closed channel stays closed, so after</text>
+  <text x="470" y="304" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">each broadcast RelayMQ installs a fresh one:</text>
+  <text x="470" y="332" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="12">close(a.ready)</text>
+  <text x="470" y="352" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="12">a.ready = make(chan struct{})</text>
+</svg>

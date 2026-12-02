@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 440" width="880" height="440" role="img" aria-label="Why a late ack from a worker that no longer holds the lease must be refused">
+  <rect width="880" height="440" fill="#0A0A0A"/>
+  <text x="40" y="38" fill="#F5F5F5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" font-weight="600">Why a late ack must be refused</text>
+  <text x="40" y="60" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">The job: &#8220;refund customer 42, $300.&#8221; Lease timeout 30s.</text>
+
+  <text x="40" y="104" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="12">worker-1</text>
+  <line x1="130" y1="130" x2="820" y2="130" stroke="#262626" stroke-width="2"/>
+  <rect x="160" y="122" width="300" height="16" fill="#FF6A00" opacity="0.25"/>
+  <line x1="160" y1="120" x2="160" y2="140" stroke="#FF6A00" stroke-width="2"/>
+  <line x1="460" y1="118" x2="460" y2="142" stroke="#7C8CFF" stroke-width="2.5"/>
+  <line x1="640" y1="120" x2="640" y2="140" stroke="#F04438" stroke-width="2.5"/>
+  <text x="160" y="113" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="11">receive 10:00:00</text>
+  <text x="300" y="155" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">calling the payment provider &#8212; slow</text>
+  <text x="460" y="113" fill="#7C8CFF" font-family="ui-monospace, Menlo, monospace" font-size="11">lease expires 10:00:30</text>
+  <text x="640" y="113" fill="#F04438" font-family="ui-monospace, Menlo, monospace" font-size="11">ack 10:00:45</text>
+
+  <text x="40" y="214" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="12">worker-2</text>
+  <line x1="130" y1="240" x2="820" y2="240" stroke="#262626" stroke-width="2"/>
+  <rect x="475" y="232" width="345" height="16" fill="#FF6A00" opacity="0.25"/>
+  <line x1="475" y1="230" x2="475" y2="250" stroke="#FF6A00" stroke-width="2"/>
+  <text x="475" y="223" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="11">receive 10:00:31 (attempt 2)</text>
+  <text x="650" y="265" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">still working on it</text>
+
+  <path d="M462 142 L475 228" stroke="#7C8CFF" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#b4)"/>
+
+  <rect x="40" y="302" width="380" height="118" rx="8" fill="#121212" stroke="#F04438"/>
+  <text x="60" y="328" fill="#F04438" font-family="system-ui, sans-serif" font-size="13" font-weight="600">If the broker accepted worker-1&#8217;s ack</text>
+  <text x="60" y="352" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">The message is marked acked. Terminal. Gone.</text>
+  <text x="60" y="372" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">worker-2 is still mid-refund. If it now fails,</text>
+  <text x="60" y="392" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">there is no message left to retry.</text>
+  <text x="60" y="412" fill="#F04438" font-family="system-ui, sans-serif" font-size="12" font-weight="600">The job failed and vanished silently.</text>
+
+  <rect x="450" y="302" width="390" height="118" rx="8" fill="#121212" stroke="#3FB950"/>
+  <text x="470" y="328" fill="#3FB950" font-family="system-ui, sans-serif" font-size="13" font-weight="600">What RelayMQ does</text>
+  <text x="470" y="352" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="11">409 wrong_consumer</text>
+  <text x="470" y="374" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">An ack is a claim about work. The broker can</text>
+  <text x="470" y="394" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">only trust it from the party it handed the work</text>
+  <text x="470" y="414" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">to, inside the window it handed it over for.</text>
+  <defs><marker id="b4" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#7C8CFF"/></marker></defs>
+</svg>

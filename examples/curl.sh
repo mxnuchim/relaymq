@@ -106,7 +106,8 @@ step "Second failure, and max_attempts is 2: this dead-letters it"
 req POST "/v1/queues/$QUEUE/messages/$SECOND/nack" '{"consumer":"worker-2"}'
 
 step "The dead-letter listing says why it died"
-req GET "/v1/queues/$QUEUE/dead"
+note "Bodies are opt-in: a listing is built by the goroutine that owns the queue."
+req GET "/v1/queues/$QUEUE/dead?include_bodies=true"
 
 step "Requeue it with a fresh attempt count"
 req POST "/v1/queues/$QUEUE/dead/$SECOND/requeue"

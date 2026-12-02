@@ -102,7 +102,7 @@ func TestOperationsOnUnknownQueue(t *testing.T) {
 	}
 }
 
-func TestCreateQueueIsCreateOrGet(t *testing.T) {
+func TestCreateQueueReconfiguresExistingQueue(t *testing.T) {
 	b := newTestBroker(t, Options{})
 
 	cfg, created, err := b.CreateQueue("jobs", QueueConfig{LeaseTimeout: 5 * time.Second, MaxAttempts: 2})
@@ -116,16 +116,70 @@ func TestCreateQueueIsCreateOrGet(t *testing.T) {
 		t.Errorf("config = %+v, want 5s / 2", cfg)
 	}
 
-	// Second call must not create, and must not silently reconfigure.
-	cfg2, created2, err := b.CreateQueue("jobs", QueueConfig{LeaseTimeout: time.Minute, MaxAttempts: 99})
+	// A second call reconfigures rather than creating.
+	cfg2, created2, err := b.CreateQueue("jobs", QueueConfig{LeaseTimeout: time.Minute, MaxAttempts: 9})
 	if err != nil {
 		t.Fatalf("CreateQueue again: %v", err)
 	}
 	if created2 {
 		t.Error("created = true on an existing queue")
 	}
-	if cfg2 != cfg {
-		t.Errorf("config changed to %+v, want %+v unchanged", cfg2, cfg)
+	if cfg2.LeaseTimeout != time.Minute || cfg2.MaxAttempts != 9 {
+		t.Errorf("config = %+v, want it reconfigured to 1m / 9", cfg2)
+	}
+
+	// The broker must report the new config, not a stale copy.
+	reported, err := b.QueueConfigOf("jobs")
+	if err != nil {
+		t.Fatalf("QueueConfigOf: %v", err)
+	}
+	if reported != cfg2 {
+		t.Errorf("QueueConfigOf = %+v, want %+v", reported, cfg2)
+	}
+}
+
+// Reconfiguration is forward-only: a consumer has already been told when its
+// lease ends, and moving that deadline underneath it would make the promise a
+// lie. Only deliveries made after the change see the new timeout.
+func TestReconfigureDoesNotMoveAnExistingLease(t *testing.T) {
+	b := newTestBroker(t, Options{})
+	ctx := context.Background()
+
+	if _, _, err := b.CreateQueue("jobs", QueueConfig{LeaseTimeout: time.Hour}); err != nil {
+		t.Fatalf("CreateQueue: %v", err)
+	}
+	if _, err := b.Publish(ctx, "jobs", []byte("first")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	before, ok, err := b.Receive(ctx, "jobs", "c1")
+	if err != nil || !ok {
+		t.Fatalf("Receive: ok=%v err=%v", ok, err)
+	}
+
+	if _, _, err := b.CreateQueue("jobs", QueueConfig{LeaseTimeout: time.Millisecond}); err != nil {
+		t.Fatalf("reconfigure: %v", err)
+	}
+
+	// The in-flight lease keeps the deadline it was given...
+	if _, err := b.Extend(ctx, "jobs", before.ID, "c1"); err != nil {
+		t.Fatalf("the existing lease was disturbed by the reconfigure: %v", err)
+	}
+	if err := b.Ack(ctx, "jobs", before.ID, "c1"); err != nil {
+		t.Fatalf("Ack on the pre-existing lease: %v", err)
+	}
+
+	// ...while the next delivery gets the new timeout.
+	if _, err := b.Publish(ctx, "jobs", []byte("second")); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	after, ok, err := b.Receive(ctx, "jobs", "c2")
+	if err != nil || !ok {
+		t.Fatalf("Receive: ok=%v err=%v", ok, err)
+	}
+	// The hour-long lease was replaced by a millisecond one, so the second
+	// delivery's deadline must land far earlier than the first's.
+	if delta := after.LeaseDeadline.Sub(before.LeaseDeadline); delta > -time.Minute {
+		t.Errorf("new delivery deadline - old deadline = %s, want it far earlier; the new lease timeout was not applied", delta)
 	}
 }
 
@@ -863,10 +917,11 @@ func TestBrokerDeadLetterListAndRequeue(t *testing.T) {
 		t.Fatalf("Nack: %v", err)
 	}
 
-	dead, err := b.DeadMessages(ctx, "poison")
+	page, err := b.DeadMessages(ctx, "poison", queue.DeadQuery{})
 	if err != nil {
 		t.Fatalf("DeadMessages: %v", err)
 	}
+	dead := page.Messages
 	if len(dead) != 1 || dead[0].ID != id {
 		t.Fatalf("dead = %+v, want just message %d", dead, id)
 	}
@@ -954,3 +1009,58 @@ func TestBrokerSweepReportsAllWork(t *testing.T) {
 		t.Errorf("LeasesExpired = %d, want 1", res.LeasesExpired)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Readiness signalling
+// ---------------------------------------------------------------------------
+
+// The readiness sink turns events into long-poll wakeups. A wakeup for a
+// message that is not actually receivable costs a parked consumer a wasted
+// re-check, so the sink signals only when the transition left the message
+// Ready. AvailableAt is how it tells: it is set when and only when the message
+// went off to wait on a timer.
+func TestReadinessSinkSignalsOnlyForReceivableMessages(t *testing.T) {
+	later := time.Now().Add(time.Minute)
+
+	tests := []struct {
+		name  string
+		event queue.Event
+		want  bool
+	}{
+		{"publish", queue.Event{Type: queue.EventPublished}, true},
+		{"publish with a delay", queue.Event{Type: queue.EventPublished, AvailableAt: later}, false},
+		{"nack straight back to ready", queue.Event{Type: queue.EventNacked}, true},
+		{"nack into backoff", queue.Event{Type: queue.EventNacked, AvailableAt: later}, false},
+		{"lease expiry back to ready", queue.Event{Type: queue.EventLeaseExpired}, true},
+		{"lease expiry into backoff", queue.Event{Type: queue.EventLeaseExpired, AvailableAt: later}, false},
+		{"a delay elapsing", queue.Event{Type: queue.EventPromoted}, true},
+		{"an operator requeueing", queue.Event{Type: queue.EventRequeued}, true},
+		{"receive", queue.Event{Type: queue.EventReceived}, false},
+		{"ack", queue.Event{Type: queue.EventAcked}, false},
+		{"dead letter", queue.Event{Type: queue.EventDeadLettered}, false},
+		{"lease extension", queue.Event{Type: queue.EventLeaseExtended}, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := &countingSink{}
+			signalled := 0
+			s := readinessSink{inner: inner, signal: func() { signalled++ }}
+
+			s.Emit(tc.event)
+
+			if got := signalled > 0; got != tc.want {
+				t.Errorf("signalled = %v, want %v", got, tc.want)
+			}
+			// Whatever it decides about wakeups, every event must still reach
+			// the real sink: that stream is the only record of what happened.
+			if inner.n != 1 {
+				t.Errorf("inner sink received %d events, want 1", inner.n)
+			}
+		})
+	}
+}
+
+type countingSink struct{ n int }
+
+func (c *countingSink) Emit(queue.Event) { c.n++ }

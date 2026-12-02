@@ -176,3 +176,27 @@ Entry format:
 **Result:** 114 tests (166 with subtests) pass under `-race`; gofmt and vet clean. The quickstart and the example script are both verified working, not just written.
 **Files:** README.md, examples/curl.sh
 **Next:** Prompt 2 — recommended order is durability (WAL + replay), then the event stream over SSE, then the UI, then the SDK. Reasoning in the session summary.
+
+## 2026-12-02 18:23 WAT — Documentation, and closing the known gaps
+**Goal:** Record the whole design in writing Manuchim can come back to, then close every gap from the M3 summary except persistence (which is the next milestone).
+
+**Steps:**
+
+*Documentation*
+1. `docs/` holds four documents. `CONCEPTS.md` is the whole system from first principles with nothing assumed: what a queue is for, the vocabulary, the lease, the state machine, why a late ack must be refused, threads and concurrency and data races, mutexes, goroutines, channels (including why a close broadcasts and a send does not), the actor pattern, contexts, long polling, why there is an HTTP API at all, and what a binary is and how to deploy one. `ARCHITECTURE.md` is the code: four layers, the file map, the real source from each layer, and one request traced end to end. `DECISIONS.md` is every choice with its cost in the third column. `ROADMAP.md` is the handoff — where this is, what is deliberately missing, and the four next steps with design sketches.
+2. Twelve hand-written SVG diagrams in `docs/diagrams/`, using the INTERFACE.md tokens and carrying their own background so they read on both light and dark GitHub. No build step. Each was validated as XML and the complex ones were rendered and looked at.
+3. README gained a Documentation section linking the four; its API reference was updated for the endpoint changes below.
+
+*Gaps*
+4. **PUT reconfigures, forward-only** (Manuchim decided this; it supersedes the earlier PROPOSED create-or-get). `Queue.Reconfigure` replaces the tunable settings and carries the wiring (Clock, Events) over; `Broker.CreateQueue` runs it as a command on the owning goroutine, which is what makes it race-free without any new locking — the config is read by that same goroutine. In-flight leases keep the deadline their consumer was promised and messages in backoff keep their scheduled time. A test asserts exactly that, and a second asserts the next delivery does get the new timeout.
+5. **Retention.** `Config.Retention` (default 10m, negative disables) prunes acked messages during the sweep. Dead letters are never pruned — they are what an operator needs to find. Pruning walks a `settled` slice kept in ack order, which is retention order, so a pass is proportional to what expired rather than to every message ever seen. `Stats.Acked` keeps a `prunedAcked` tally, so it stays a count of outcomes and `published == acked + dead` still holds; without that the stress test's central assertion would have quietly become false.
+6. **Dead-letter pagination.** `DeadMessages(DeadQuery) DeadPage` with `limit` (default 100, max 1000), an `after` cursor and opt-in `include_bodies`. Only the entries on the page are copied. This mattered more than it looks: the listing is built on the goroutine that owns the queue, so the old unbounded version would have stalled every producer and consumer on that queue while it copied 50,000 payloads.
+7. **Readiness narrowed.** The sink now signals only when `AvailableAt` is zero, i.e. the transition really left the message receivable. A table test covers all twelve event shapes, and also asserts every event still reaches the real sink regardless of the wakeup decision.
+8. **cmd/relaymq is tested.** `run` now takes its context, args, environment and both output streams, and returns an exit code; `main` is five lines around it. Tests cover the version subcommand, the three usage-error paths, an eight-case flag/env precedence table, a listen failure against a held port, and the full lifecycle — serve, answer /healthz, cancel, and assert the logs appear in the right order and the listener is really gone.
+9. Four existing tests asserted behaviour that deliberately changed. None was weakened: the two create-or-get tests were replaced with stricter reconfigure tests (including the forward-only guarantee), the dead-letter test now checks both that bodies are absent by default and present when asked for, and the config test gained the new field. Two new paging tests and a bad-parameter test were added alongside.
+
+**Result:** 131 tests (206 with subtests) pass under `-race`, counted rather than estimated. gofmt and vet clean. `examples/curl.sh` was run against a live binary and its output read — the full flow works, including the real 409 wrong_consumer. Reconfigure, pagination, the 400 on a bad limit, retention and every README quickstart command were also exercised against the running broker by hand, and a SIGTERM shutdown logged in the right order.
+
+**Files:** docs/ (5 markdown + 12 SVG), README.md, examples/curl.sh, internal/queue/{queue.go,reliability_test.go}, internal/broker/{actor.go,broker.go,broker_test.go}, internal/httpapi/{server.go,server_test.go}, cmd/relaymq/{main.go,main_test.go}
+
+**Next:** Durability — a write-ahead log of the event stream plus replay on startup. Then SSE, the UI, the SDK. See docs/ROADMAP.md.

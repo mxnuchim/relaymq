@@ -15,6 +15,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -86,6 +87,7 @@ type queueConfigBody struct {
 	BackoffBaseMS  int64 `json:"backoff_base_ms"`
 	BackoffMaxMS   int64 `json:"backoff_max_ms"`
 	DedupeWindowMS int64 `json:"dedupe_window_ms"`
+	RetentionMS    int64 `json:"retention_ms"`
 }
 
 type statsBody struct {
@@ -125,12 +127,23 @@ type extendResponse struct {
 }
 
 type deadMessageBody struct {
-	ID        queue.MessageID `json:"id"`
-	Body      json.RawMessage `json:"body"`
+	ID queue.MessageID `json:"id"`
+
+	// Body is present only when the caller asked for include_bodies.
+	Body      json.RawMessage `json:"body,omitempty"`
 	Attempts  int             `json:"attempts"`
 	Cause     string          `json:"cause"`
 	DeadSince time.Time       `json:"dead_since"`
 	DedupeKey string          `json:"dedupe_key,omitempty"`
+}
+
+type deadPageBody struct {
+	Messages []deadMessageBody `json:"messages"`
+	Total    int               `json:"total"`
+
+	// NextAfter is the `after` value for the next page. Absent on the last
+	// page, which is how a client knows it has seen everything.
+	NextAfter queue.MessageID `json:"next_after,omitempty"`
 }
 
 type deliveryBody struct {
@@ -170,6 +183,11 @@ func (s *Server) handlePutQueue(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 
 	// An empty body is valid here: "create with defaults".
+	//
+	// On a queue that already exists this reconfigures it, forward-only: the
+	// new settings govern decisions made from now on, and nothing already
+	// leased or already in backoff is recomputed. 201 means it was created,
+	// 200 means it existed and now carries the config in the response.
 	var req queueConfigBody
 	if err := decodeOptionalJSON(r, &req); err != nil {
 		s.writeInvalid(w, r, err.Error())
@@ -197,6 +215,7 @@ func (s *Server) handlePutQueue(w http.ResponseWriter, r *http.Request) {
 		BackoffBase:  time.Duration(req.BackoffBaseMS) * time.Millisecond,
 		BackoffMax:   time.Duration(req.BackoffMaxMS) * time.Millisecond,
 		DedupeWindow: time.Duration(req.DedupeWindowMS) * time.Millisecond,
+		Retention:    time.Duration(req.RetentionMS) * time.Millisecond,
 	})
 	if err != nil {
 		s.writeError(w, r, err)
@@ -341,14 +360,20 @@ func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleListDead(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 
-	dead, err := s.broker.DeadMessages(r.Context(), name)
+	query, err := parseDeadQuery(r.URL.Query())
+	if err != nil {
+		s.writeInvalid(w, r, err.Error())
+		return
+	}
+
+	page, err := s.broker.DeadMessages(r.Context(), name, query)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
 
-	out := make([]deadMessageBody, 0, len(dead))
-	for _, m := range dead {
+	out := make([]deadMessageBody, 0, len(page.Messages))
+	for _, m := range page.Messages {
 		out = append(out, deadMessageBody{
 			ID:        m.ID,
 			Body:      json.RawMessage(m.Body),
@@ -358,7 +383,46 @@ func (s *Server) handleListDead(w http.ResponseWriter, r *http.Request) {
 			DedupeKey: m.DedupeKey,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": out})
+	writeJSON(w, http.StatusOK, deadPageBody{
+		Messages:  out,
+		Total:     page.Total,
+		NextAfter: page.NextAfter,
+	})
+}
+
+// parseDeadQuery reads the dead-letter paging parameters.
+//
+// Bodies are opt-in rather than opt-out because the listing is built on the
+// goroutine that owns the queue: copying every payload there would block every
+// producer and consumer on that queue until it finished.
+func parseDeadQuery(values url.Values) (queue.DeadQuery, error) {
+	var q queue.DeadQuery
+
+	if raw := values.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			return q, fmt.Errorf("limit must be a positive integer, got %q", raw)
+		}
+		q.Limit = n
+	}
+
+	if raw := values.Get("after"); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			return q, fmt.Errorf("after must be a message id, got %q", raw)
+		}
+		q.After = queue.MessageID(n)
+	}
+
+	switch raw := values.Get("include_bodies"); raw {
+	case "", "false", "0":
+	case "true", "1":
+		q.IncludeBodies = true
+	default:
+		return q, fmt.Errorf("include_bodies must be true or false, got %q", raw)
+	}
+
+	return q, nil
 }
 
 func (s *Server) handleRequeueDead(w http.ResponseWriter, r *http.Request) {
@@ -429,6 +493,7 @@ func toQueueBody(snap broker.QueueSnapshot) queueBody {
 			BackoffBaseMS:  snap.Config.BackoffBase.Milliseconds(),
 			BackoffMaxMS:   snap.Config.BackoffMax.Milliseconds(),
 			DedupeWindowMS: snap.Config.DedupeWindow.Milliseconds(),
+			RetentionMS:    snap.Config.Retention.Milliseconds(),
 		},
 		Stats: statsBody{
 			Ready:   snap.Stats.Ready,

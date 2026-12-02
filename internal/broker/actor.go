@@ -99,12 +99,18 @@ func (s readinessSink) Emit(e queue.Event) {
 
 	switch e.Type {
 	case queue.EventPublished, queue.EventNacked, queue.EventLeaseExpired:
-		// These leave the message either Ready or Delayed. A delayed message
-		// is not receivable yet, so signalling costs a parked consumer one
-		// wasted re-check; missing the signal when it IS ready would cost a
-		// full timeout. AvailableAt distinguishes the two, so narrow this if
-		// the wasted wakeups ever matter.
-		s.signal()
+		// These leave the message either Ready or Delayed, and only a Ready
+		// one is worth waking anybody for. AvailableAt is set when and only
+		// when the transition left the message waiting on a timer, so a zero
+		// value means it is receivable right now.
+		//
+		// The asymmetry matters: signalling when nothing is ready costs a
+		// parked consumer one cheap re-check, while failing to signal when
+		// something IS ready costs it a full long-poll timeout. When in
+		// doubt, signal.
+		if e.AvailableAt.IsZero() {
+			s.signal()
+		}
 	case queue.EventPromoted, queue.EventRequeued:
 		// A delay elapsed, or an operator revived a dead message: in both
 		// cases something became receivable.

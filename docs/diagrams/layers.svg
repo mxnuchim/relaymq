@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 440" width="880" height="440" role="img" aria-label="The four layers of RelayMQ and what each one is responsible for">
+  <rect width="880" height="440" fill="#0A0A0A"/>
+  <text x="40" y="38" fill="#F5F5F5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" font-weight="600">Four layers, each knowing only the one below it</text>
+
+  <rect x="40" y="62" width="560" height="74" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="90" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="13">cmd/relaymq</text>
+  <text x="60" y="112" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">the binary: flags, environment, signals, graceful shutdown</text>
+  <text x="60" y="130" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="11">main.go</text>
+  <text x="620" y="105" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="12">145 lines</text>
+
+  <rect x="40" y="152" width="560" height="74" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="180" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="13">internal/httpapi</text>
+  <text x="60" y="202" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">JSON over HTTP: routes, wire types, one error-mapping table</text>
+  <text x="60" y="220" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="11">server.go</text>
+  <text x="620" y="195" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="12">549 lines</text>
+
+  <rect x="40" y="242" width="560" height="74" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="270" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="13">internal/broker</text>
+  <text x="60" y="292" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">concurrency: one owning goroutine per queue, long polling</text>
+  <text x="60" y="310" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="11">actor.go &#183; broker.go</text>
+  <text x="620" y="285" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="12">734 lines</text>
+
+  <rect x="40" y="332" width="560" height="84" rx="8" fill="#1A1A1A" stroke="#FF6A00" stroke-width="1.5"/>
+  <text x="60" y="360" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="13">internal/queue</text>
+  <text x="60" y="382" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">the state machine. No goroutines, no locks, no network, no clock.</text>
+  <text x="60" y="400" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="11">queue.go &#183; state.go &#183; event.go &#183; errors.go &#183; clock.go &#183; id.go</text>
+  <text x="620" y="380" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="12">970 lines</text>
+
+  <path d="M320 136 L320 150" stroke="#8A8A8A" stroke-width="1.5" marker-end="url(#g5)"/>
+  <path d="M320 226 L320 240" stroke="#8A8A8A" stroke-width="1.5" marker-end="url(#g5)"/>
+  <path d="M320 316 L320 330" stroke="#8A8A8A" stroke-width="1.5" marker-end="url(#g5)"/>
+
+  <rect x="700" y="332" width="140" height="84" rx="8" fill="#121212" stroke="#3FB950"/>
+  <text x="770" y="362" fill="#3FB950" font-family="system-ui, sans-serif" font-size="12" text-anchor="middle" font-weight="600">deterministic</text>
+  <text x="770" y="382" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">same calls,</text>
+  <text x="770" y="398" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">same answer,</text>
+  <text x="770" y="414" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11" text-anchor="middle">every time</text>
+  <path d="M696 374 L610 374" stroke="#3FB950" stroke-width="1.5" marker-end="url(#a5)"/>
+
+  <text x="640" y="250" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">All the hard</text>
+  <text x="640" y="266" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">reasoning lives at</text>
+  <text x="640" y="282" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">the bottom, where</text>
+  <text x="640" y="298" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">nothing is parallel.</text>
+
+  <defs>
+    <marker id="g5" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#8A8A8A"/></marker>
+    <marker id="a5" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#3FB950"/></marker>
+  </defs>
+</svg>

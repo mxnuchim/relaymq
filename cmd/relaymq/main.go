@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -30,6 +31,14 @@ const DefaultAddr = ":7070"
 // httpapi.MaxReceiveWait, so a parked consumer is released rather than cut off.
 const shutdownGrace = 10 * time.Second
 
+// Exit codes. Separating "you asked for something impossible" from "it broke"
+// is what lets a supervisor tell a config mistake from a crash.
+const (
+	exitOK    = 0
+	exitError = 1
+	exitUsage = 2
+)
+
 const usage = `relaymq — a local-first message broker for background jobs.
 
 Usage:
@@ -41,52 +50,45 @@ Flags:
 `
 
 func main() {
-	// A subcommand is not a flag, so dispatch on the argument before handing
-	// the rest to the flag package.
-	if len(os.Args) > 1 && os.Args[1] == "version" {
-		fmt.Printf("relaymq %s\n", version)
-		return
-	}
-
-	if err := run(os.Args[1:]); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			os.Exit(2)
-		}
-		fmt.Fprintf(os.Stderr, "relaymq: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-func run(args []string) error {
-	fs := flag.NewFlagSet("relaymq", flag.ContinueOnError)
-	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), usage, DefaultAddr)
-	}
-
-	// Precedence: flag beats environment beats default. The flag's own default
-	// is the env value, so an unset flag falls through to it automatically.
-	addr := fs.String("addr", envOr("RELAYMQ_ADDR", DefaultAddr), "address to listen on")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() > 0 {
-		fs.Usage()
-		return fmt.Errorf("unknown command %q", fs.Arg(0))
-	}
-
-	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
 	// signal.NotifyContext cancels ctx on the first SIGINT or SIGTERM and
 	// restores the default behaviour afterwards, so a second Ctrl-C kills the
 	// process even if a graceful shutdown is stuck.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	os.Exit(run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+}
+
+// run is main's body, with everything it touches passed in: the shutdown
+// signal, the arguments, the environment and the two output streams. That is
+// what makes it testable — a test can drive the whole lifecycle in-process and
+// read what it printed, instead of building a binary and spawning it.
+//
+// It returns the process exit code rather than an error, because the mapping
+// from "what went wrong" to "what the shell sees" belongs in one place.
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	// A subcommand is not a flag, so dispatch on the argument before handing
+	// the rest to the flag package.
+	if len(args) > 0 && args[0] == "version" {
+		fmt.Fprintf(stdout, "relaymq %s\n", version)
+		return exitOK
+	}
+
+	addr, err := resolveAddr(args, getenv, stderr)
+	if err != nil {
+		if !errors.Is(err, flag.ErrHelp) {
+			fmt.Fprintf(stderr, "relaymq: %v\n", err)
+		}
+		return exitUsage
+	}
+
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
 	b := broker.New(ctx, broker.Options{})
 	api := httpapi.New(b, log)
 
 	srv := &http.Server{
-		Addr:    *addr,
+		Addr:    addr,
 		Handler: api.Handler(),
 
 		// ReadHeaderTimeout guards against a client that opens a connection
@@ -97,7 +99,7 @@ func run(args []string) error {
 
 	serveErr := make(chan error, 1)
 	go func() {
-		log.Info("relaymq listening", "addr", *addr, "version", version)
+		log.Info("relaymq listening", "addr", addr, "version", version)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 			return
@@ -108,9 +110,10 @@ func run(args []string) error {
 	select {
 	case err := <-serveErr:
 		if err != nil {
-			return fmt.Errorf("listen on %s: %w", *addr, err)
+			fmt.Fprintf(stderr, "relaymq: listen on %s: %v\n", addr, err)
+			return exitError
 		}
-		return nil
+		return exitOK
 
 	case <-ctx.Done():
 		log.Info("relaymq shutting down")
@@ -119,7 +122,10 @@ func run(args []string) error {
 	// Stop accepting connections and let in-flight requests drain, then stop
 	// the queues. In that order: a queue that stopped first would fail
 	// requests that were already being served.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+	//
+	// context.WithoutCancel keeps the grace period alive after ctx is already
+	// cancelled — that cancellation is what got us here.
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
 	defer cancel()
 
 	var shutdownErr error
@@ -131,14 +137,37 @@ func run(args []string) error {
 	}
 
 	if shutdownErr != nil {
-		return shutdownErr
+		fmt.Fprintf(stderr, "relaymq: %v\n", shutdownErr)
+		return exitError
 	}
 	log.Info("relaymq stopped")
-	return nil
+	return exitOK
 }
 
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
+// resolveAddr works out where to listen.
+//
+// Precedence: flag beats environment beats default. The flag's own default is
+// the env value, so an unset flag falls through to it automatically.
+func resolveAddr(args []string, getenv func(string) string, stderr io.Writer) (string, error) {
+	fs := flag.NewFlagSet("relaymq", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), usage, DefaultAddr)
+	}
+
+	addr := fs.String("addr", envOr(getenv, "RELAYMQ_ADDR", DefaultAddr), "address to listen on")
+	if err := fs.Parse(args); err != nil {
+		return "", err
+	}
+	if fs.NArg() > 0 {
+		fs.Usage()
+		return "", fmt.Errorf("unknown command %q", fs.Arg(0))
+	}
+	return *addr, nil
+}
+
+func envOr(getenv func(string) string, key, fallback string) string {
+	if v := getenv(key); v != "" {
 		return v
 	}
 	return fallback

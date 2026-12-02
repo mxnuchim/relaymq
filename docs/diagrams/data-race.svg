@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 420" width="880" height="420" role="img" aria-label="Two threads interleaving an increment, and the same problem in Receive">
+  <rect width="880" height="420" fill="#0A0A0A"/>
+  <text x="40" y="38" fill="#F5F5F5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" font-weight="600">A data race: one line of code is not one step</text>
+  <text x="40" y="60" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">In Node, your code never interleaves &#8212; one thread. In Go it genuinely runs at the same instant on different cores.</text>
+
+  <rect x="40" y="84" width="380" height="150" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="110" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">what you wrote</text>
+  <text x="60" y="140" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="14">count = count + 1</text>
+  <text x="60" y="172" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">what the CPU does</text>
+  <text x="60" y="196" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="12">1. read count    2. add 1    3. write it back</text>
+  <text x="60" y="218" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">Another thread can run between any two of those.</text>
+
+  <rect x="450" y="84" width="390" height="150" rx="8" fill="#121212" stroke="#F04438"/>
+  <text x="470" y="110" fill="#F04438" font-family="system-ui, sans-serif" font-size="12" font-weight="600">two threads, interleaved</text>
+  <text x="470" y="136" fill="#D4D4D4" font-family="ui-monospace, Menlo, monospace" font-size="12">A: read count    &#8594; 0</text>
+  <text x="470" y="156" fill="#7C8CFF" font-family="ui-monospace, Menlo, monospace" font-size="12">B: read count    &#8594; 0</text>
+  <text x="470" y="176" fill="#D4D4D4" font-family="ui-monospace, Menlo, monospace" font-size="12">A: add 1, write  &#8594; 1</text>
+  <text x="470" y="196" fill="#7C8CFF" font-family="ui-monospace, Menlo, monospace" font-size="12">B: add 1, write  &#8594; 1</text>
+  <text x="470" y="220" fill="#F04438" font-family="system-ui, sans-serif" font-size="12">Two increments. Final value 1. One vanished.</text>
+
+  <line x1="40" y1="262" x2="840" y2="262" stroke="#262626"/>
+  <text x="40" y="296" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="14" font-weight="600">The same thing, in Receive</text>
+
+  <rect x="40" y="314" width="380" height="88" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="340" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="12">id := q.ready[0]</text>
+  <text x="60" y="360" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="12">q.ready = q.ready[1:]</text>
+  <text x="60" y="380" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="12">m.state = StateLeased</text>
+
+  <rect x="450" y="314" width="390" height="88" rx="8" fill="#121212" stroke="#F04438"/>
+  <text x="470" y="338" fill="#D4D4D4" font-family="ui-monospace, Menlo, monospace" font-size="12">A: reads ready[0] &#8594; message 7</text>
+  <text x="470" y="358" fill="#7C8CFF" font-family="ui-monospace, Menlo, monospace" font-size="12">B: reads ready[0] &#8594; message 7</text>
+  <text x="470" y="382" fill="#F04438" font-family="system-ui, sans-serif" font-size="12">One job, two workers. And message 8 is skipped.</text>
+</svg>

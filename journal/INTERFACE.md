@@ -78,3 +78,10 @@ Respect `prefers-reduced-motion` (particles become static counters). Cap rendere
 
 ### 2026-11-05 19:05 WAT · no new decisions — M0 + M1a session
 No UI or visual decisions were made. This session built the Go module, the CLI skeleton and the internal/queue state machine scaffolding; it produced no user-facing surface. The tokens block above is unchanged.
+
+### 2026-12-02 18:23 WAT · PROPOSED · Documentation diagrams follow the product tokens
+The twelve SVG diagrams in `docs/diagrams/` use the token values above — `#0A0A0A` surfaces, `#FF6A00` for activity, and the D-004 message-state colours (`ready #D4D4D4`, `leased/inflight #FF6A00`, `acked #3FB950`, `delayed #7C8CFF`, `dead #F04438`) wherever they depict a message state. Each diagram carries its own background rect so it reads on both light and dark GitHub, and uses system font stacks rather than Geist, which is not available to a standalone SVG on GitHub.
+
+Reason for recording it here: when the UI is built, its state colours must match the diagrams a reader has already learned from. If D-004 is ever changed, these files change with it.
+
+No new interaction or component decisions — this session produced documentation and backend changes, no user-facing surface. The tokens block above is unchanged.

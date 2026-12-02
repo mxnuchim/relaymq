@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 460" width="880" height="460" role="img" aria-label="Mutex versus actor, and the actor loop">
+  <rect width="880" height="460" fill="#0A0A0A"/>
+  <text x="40" y="38" fill="#F5F5F5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" font-weight="600">Two ways to keep shared data safe</text>
+
+  <rect x="40" y="62" width="380" height="190" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="88" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Mutex: everyone can reach the data</text>
+  <rect x="180" y="104" width="100" height="44" rx="6" fill="#1A1A1A" stroke="#F04438"/>
+  <text x="230" y="131" fill="#F04438" font-family="ui-monospace, Menlo, monospace" font-size="12" text-anchor="middle">the queue</text>
+  <circle cx="90" cy="190" r="16" fill="#1A1A1A" stroke="#8A8A8A"/>
+  <circle cx="160" cy="210" r="16" fill="#1A1A1A" stroke="#8A8A8A"/>
+  <circle cx="300" cy="210" r="16" fill="#1A1A1A" stroke="#8A8A8A"/>
+  <circle cx="370" cy="190" r="16" fill="#1A1A1A" stroke="#8A8A8A"/>
+  <path d="M96 176 L190 150" stroke="#8A8A8A" stroke-width="1"/>
+  <path d="M166 196 L210 150" stroke="#8A8A8A" stroke-width="1"/>
+  <path d="M294 196 L252 150" stroke="#8A8A8A" stroke-width="1"/>
+  <path d="M364 176 L272 150" stroke="#8A8A8A" stroke-width="1"/>
+  <text x="60" y="236" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">Safe only because every one of them remembers</text>
+  <text x="60" y="252" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">to take the lock. Nothing enforces it.</text>
+
+  <rect x="450" y="62" width="390" height="190" rx="8" fill="#121212" stroke="#3FB950"/>
+  <text x="470" y="88" fill="#3FB950" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Actor: nobody can reach the data</text>
+  <rect x="595" y="104" width="100" height="44" rx="6" fill="#1A1A1A" stroke="#3FB950"/>
+  <text x="645" y="131" fill="#3FB950" font-family="ui-monospace, Menlo, monospace" font-size="12" text-anchor="middle">the queue</text>
+  <rect x="580" y="92" width="130" height="68" rx="8" fill="none" stroke="#FF6A00" stroke-dasharray="4 3"/>
+  <text x="645" y="176" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="11" text-anchor="middle">one owning goroutine</text>
+  <circle cx="500" cy="212" r="16" fill="#1A1A1A" stroke="#8A8A8A"/>
+  <circle cx="548" cy="212" r="16" fill="#1A1A1A" stroke="#8A8A8A"/>
+  <circle cx="596" cy="212" r="16" fill="#1A1A1A" stroke="#8A8A8A"/>
+  <circle cx="644" cy="212" r="16" fill="#1A1A1A" stroke="#8A8A8A"/>
+  <path d="M664 206 L700 206" stroke="#FF6A00" stroke-width="1.5" marker-end="url(#o6)"/>
+  <text x="712" y="202" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">they queue up</text>
+  <text x="712" y="218" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">and send work</text>
+  <text x="470" y="244" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="11">There is no rule to break, because there is no access.</text>
+
+  <text x="40" y="292" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="14" font-weight="600">The entire concurrency engine</text>
+  <rect x="40" y="308" width="440" height="136" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="332" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="12">for {</text>
+  <text x="76" y="352" fill="#8A8A8A" font-family="ui-monospace, Menlo, monospace" font-size="12">select {</text>
+  <text x="92" y="372" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="12">case &lt;-ctx.Done():  return</text>
+  <text x="92" y="394" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="12">case cmd := &lt;-a.commands:</text>
+  <text x="108" y="412" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="12">cmd.run(q); close(cmd.done)</text>
+  <text x="92" y="434" fill="#7C8CFF" font-family="ui-monospace, Menlo, monospace" font-size="12">case &lt;-ticker.C:    q.Sweep()</text>
+
+  <rect x="510" y="308" width="330" height="136" rx="8" fill="#121212" stroke="#FF6A00"/>
+  <text x="530" y="332" fill="#FF6A00" font-family="system-ui, sans-serif" font-size="12" font-weight="600">cmd.run(q) is the only place in the</text>
+  <text x="530" y="350" fill="#FF6A00" font-family="system-ui, sans-serif" font-size="12" font-weight="600">whole program that calls a queue method.</text>
+  <text x="530" y="378" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">So the queue is single-threaded even</text>
+  <text x="530" y="396" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">under thousands of simultaneous requests.</text>
+  <text x="530" y="424" fill="#3FB950" font-family="system-ui, sans-serif" font-size="12">No lock to forget, because there is no lock.</text>
+  <defs><marker id="o6" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#FF6A00"/></marker></defs>
+</svg>

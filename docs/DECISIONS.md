@@ -1,0 +1,355 @@
+# Decisions — every choice, and what it cost
+
+One entry per decision: what was chosen, why, and what was given up. Nothing here
+is free; the point of the document is the third column.
+
+`journal/INTERFACE.md` holds UI decisions (D-001…) separately, with their own
+`CONFIRMED` / `PROPOSED` status. This file is the engineering record.
+
+---
+
+## Scope
+
+### Go, not Rust · *confirmed 2026-10-27*
+Rust is being learned in other projects. Go's goroutines and channels map
+directly onto the actor design this broker wants, and the standard library covers
+HTTP, JSON and testing with no dependencies.
+**Cost:** a garbage collector, and less compile-time help with invalid states —
+so correctness has to come from typed states, checked transitions and tests.
+
+### Single node. No clustering, no replication
+RelayMQ is for local development and small single-machine deployments. Rivalling
+Kafka is an explicit non-goal.
+**Cost:** no high availability. If the machine is gone, the broker is gone.
+
+### Standard library only
+Zero third-party dependencies today. A dependency must clearly pay for itself and
+be justified in `journal/LEARNINGS.md`.
+**Cost:** some things are hand-written that a library would give you. Worth it
+for a one-binary, audit-in-an-afternoon product.
+
+### Four pillars, and everything serves one
+Dead-simple setup · lightweight messaging · first-class observability · immersive
+UI. A feature that serves none of them doesn't go in.
+
+---
+
+## The message model
+
+### A lease, not delete-on-receive
+`Receive` lends a message out with a deadline instead of removing it. Silence
+past the deadline means the consumer is presumed dead and the message comes back.
+**Cost:** delivery is at-least-once, not exactly-once. A worker that finished the
+job and crashed before acking gets it again. Handlers must be idempotent. This is
+the same trade Kafka, SQS and RabbitMQ make — doing work twice is recoverable,
+losing it isn't.
+
+### `MessageID` is a `uint64` sequence from 1, not a UUID
+Sortable by definition, the cheapest possible map key, and zero dependencies.
+Per-queue sequence numbers, like Kafka offsets; a message is identified by
+(queue, id).
+**Cost:** IDs are only unique within a queue, and they leak volume information.
+UUIDv4 was rejected for being unsortable; UUIDv7 would work but would have been
+the project's first dependency.
+
+### Zero value of `State` is invalid (`iota + 1`)
+An uninitialised message is detectable rather than silently "ready".
+**Cost:** none worth mentioning.
+
+### A redelivered message goes to the **back** of the ready queue
+One permanently broken message cannot block everything behind it — no
+head-of-line blocking. The ready queue stays a plain FIFO slice.
+**Cost:** redelivery order is by re-entry time, not publish time.
+
+### Attempts are counted by `Receive`, not by `Nack`
+An attempt *is* a delivery. Counting it anywhere else makes a lease expiry and a
+nack disagree.
+**Cost:** none. It also makes "out of attempts" a single comparison in one place.
+
+### Requeueing a dead message resets its attempt count
+Otherwise a revived message would die again on its first hiccup, which is never
+what an operator intends when they click requeue.
+**Cost:** a message that is requeued repeatedly can be retried indefinitely. That
+is a human in the loop, not a runaway.
+
+### The message body is copied in and copied out
+Go slices are references into shared memory. Without the copies, a caller reusing
+its buffer could mutate queue state from outside.
+**Cost:** two copies per message. Cheap, and it removes a whole class of
+impossible-to-find bug.
+
+---
+
+## Observability
+
+### Exactly one event per successful transition — never two
+A nack that exhausts the attempts emits `dead_lettered` alone, not `nacked` then
+`dead_lettered`, because only one transition happened. A failed operation emits
+nothing. A deduplicated publish emits nothing.
+**Why it matters:** every observability feature is a *view* of this stream rather
+than a new mechanism — the live UI, per-message timelines, metrics, the
+plain-English "why" text, the long-poll wakeups, and durability. The strictness
+is what makes the stress test able to assert `terminal events == messages
+published` and have that be a real proof.
+**Cost:** you cannot infer "it was nacked" from a dead-letter event alone; that's
+what `Cause` is for.
+
+### `Cause` on the events that leave `leased`
+Distinguishes *the consumer handed it back* from *the consumer went silent* from
+*an operator did it*. A dead letter therefore always explains itself.
+**Cost:** one more field.
+
+### `AvailableAt` on events that leave a message delayed
+Lets a UI say "retrying in 4s" instead of just "delayed", and lets the readiness
+sink tell a receivable message from a scheduled one.
+**Cost:** one more field.
+
+### Events are emitted synchronously, inside the transition
+Keeps the queue deterministic and the tests exact.
+**Cost:** a slow sink would slow the broker. The real sink hands events off to a
+buffered channel immediately and does its work elsewhere.
+
+### `Event` is a comparable struct
+Every field is a comparable type, so two events can be compared with `==` and
+tests can assert on whole event slices.
+**Cost:** no slices or maps can ever be added to `Event`. (`Delivery` contains a
+`[]byte` and is therefore *not* comparable — a mistake `go vet` caught once, and
+the reason `Stats` and `Event` were deliberately built from comparable fields.)
+
+---
+
+## Errors
+
+### Typed sentinel errors, compared with `errors.Is`
+`ErrNotFound`, `ErrNotLeased`, `ErrWrongConsumer`, `ErrNotDead`,
+`ErrQueueNotFound`, `ErrInvalidName`, `ErrShutdown`. Wrapped with `%w` to add
+context without losing identity.
+**Cost:** more ceremony than returning a string. Buys: tests assert *which rule
+broke*, and the HTTP layer maps error identity to status codes in one switch
+instead of sniffing message text.
+
+### A late ack is refused with `wrong_consumer`
+See [CONCEPTS §5](CONCEPTS.md#5-why-a-late-ack-must-be-refused). Accepting it
+would let the broker be told "done" about work that isn't done, which breaks the
+at-least-once guarantee entirely.
+**Cost:** consumers must handle a 409 as a normal outcome, not a bug.
+
+---
+
+## Time and retries
+
+### The clock is injected (`Clock` interface); queue logic never calls `time.Now()`
+Tests fast-forward a fake clock, so lease expiry and backoff are tested
+deterministically and instantly.
+**Cost:** one interface and a field. The sweep *ticker* still runs on real time,
+so a fake clock can't drive it — tests call `Sweep()` directly.
+
+### Exponential backoff, capped, then jittered — jitter uniform in `[d/2, d]`
+1s, 2s, 4s… up to 5 minutes. Jitter stops a batch of messages that failed
+together from returning in a synchronised wave and knocking over the dependency
+that was already struggling.
+**Why `[d/2, d]` and not `[0, d]`:** jitter starting at zero would make the first
+retry effectively immediate, which defeats the backoff.
+**Cost:** retry timing is not exactly predictable, so tests inject the identity
+function when they need exact numbers.
+
+### Backoff doubles in a loop rather than `base << n`
+A large attempt count cannot overflow the shift.
+**Cost:** a few iterations instead of one instruction. Irrelevant.
+
+### Jitter output is clamped after the fact
+A caller-supplied `Jitter` function is not trusted to respect the cap.
+**Cost:** none.
+
+### Negative duration means "disabled"; zero means "use the default"
+Zero cannot mean both "unset" and "off", and config is resolved through several
+layers (queue default → broker default → per-queue override).
+**Cost:** a slightly surprising convention, so `firstSignedDuration` exists to
+make sure a negative survives resolution rather than being treated as unset.
+
+---
+
+## Concurrency
+
+### The state machine is deliberately not safe for concurrent use
+No goroutines, no locks, no network, no clock inside `internal/queue`.
+**Why:** that package holds all the subtle correctness. It should be readable and
+testable with zero concurrency in the picture.
+**Cost:** it cannot be used directly from multiple goroutines — which is exactly
+what the layer above is for.
+
+### Actor pattern over a mutex: one goroutine owns each queue
+Everyone else sends it work. `cmd.run(q)` is the only place in the program that
+calls a queue method, so the queue is single-threaded even under full load.
+**Why not a mutex:** nothing connects a lock to the data it guards except
+programmer discipline; locks spread, and they deadlock. Here the guarantee is
+structural — you cannot touch what you cannot reach.
+**Cost:** every operation costs a channel round-trip, and one queue's throughput
+is bounded by one goroutine. For a local-first broker that is the right trade.
+Exactly one mutex remains, guarding one channel pointer.
+
+### Commands are closures, not an enum of operations
+The actor loop has three cases and doesn't know what ack or nack are. Adding an
+operation never touches it.
+**Cost:** slightly more indirection to read the first time.
+
+### Each command carries its own reply channel, buffered with capacity 1
+A reply can only reach the caller waiting for it, and a caller who has given up
+can't block the actor forever.
+**Cost:** one tiny allocation per operation.
+
+### The readiness broadcast is close-and-replace, never a send
+A send wakes exactly one waiter and is lost entirely when nobody is parked yet. A
+close wakes every waiter at once.
+**Cost:** a mutex around the pointer swap, and the need to never close twice.
+
+### Subscribe to the wakeup *before* checking the queue
+Otherwise a message arriving between the check and the wait is missed and the
+consumer parks until its timeout for nothing.
+**Cost:** none. It is purely an ordering discipline.
+
+### `do` pre-checks `closed` in a non-blocking select
+Go's `select` chooses *randomly* among ready cases, so without the pre-check a
+shut-down broker would sometimes accept work.
+**Cost:** three extra lines.
+
+### Expiry collects IDs, sorts them, then acts
+Go randomises map iteration order, so ordering must never come from ranging a
+map — it would leak into user-visible delivery order and make tests flaky.
+**Cost:** a sort per sweep over the expired set only.
+
+### The sweep runs on the actor's own goroutine
+Lease expiry, delayed promotion and dedupe pruning need no synchronisation at
+all — just another thing the owner does between commands.
+**Cost:** a long sweep delays commands. Sweeps are O(leased + delayed), not O(all
+messages), for this reason.
+
+---
+
+## The HTTP layer
+
+### HTTP + JSON, not a custom binary protocol
+Kafka and Redis define their own wire protocols: fast and compact, but they must
+then write and maintain a client library for every language. HTTP + JSON means
+any language can use RelayMQ today with no SDK, and `curl` can drive the whole
+thing.
+**Cost:** more bytes and more latency per message. Pillar 1 wins.
+
+### Separate wire types from internal types
+Renaming a Go field must not change the JSON.
+**Cost:** a little duplication in `server.go`.
+
+### One error-mapping table, in `writeError`
+Handlers return errors; one switch turns error identity into a status and a
+stable machine-readable `code`.
+**Cost:** none.
+
+### An empty receive answers `204 No Content`
+The request was fine; there was nothing to deliver. Not an error.
+**Cost:** clients must treat 204 as normal, which the docs and the example both
+show.
+
+### `wait` is capped at 60 seconds, and there is no `WriteTimeout`
+Long polling needs a long-lived request, but an unbounded one is killed by
+proxies and gives the client no evidence the server is alive. A `WriteTimeout`
+would cut off a long poll mid-wait.
+**Cost:** a consumer must re-issue its poll at least every 60 seconds.
+
+### Shutdown drains HTTP first, then stops the queues
+The other order leaves in-flight requests talking to dead queues.
+**Cost:** shutdown takes as long as the longest in-flight request, bounded at
+10 seconds.
+
+### `PUT /v1/queues/{name}` reconfigures, forward-only · *decided 2026-12-02*
+A PUT on an existing queue applies the new config to decisions made from then on.
+Already-leased messages keep their existing deadline; messages already in backoff
+keep their scheduled time. Nothing is recomputed retroactively.
+**Why this is safe:** the config lives inside the owning goroutine, so a
+reconfigure is just another command in the same queue of commands. No lock, no
+race — the actor pattern pays for itself again.
+**Cost:** two messages in flight at the same moment can be governed by different
+settings. That is the honest meaning of "forward-only" and it is documented on
+the endpoint.
+*Supersedes the earlier `PROPOSED` create-or-get behaviour.*
+
+---
+
+## Retention
+
+### Acked messages are pruned after a retention window; dead messages are kept · *decided 2026-12-02*
+`Config.Retention` (default 10 minutes) controls how long a settled *acked*
+message stays queryable. Dead letters are never pruned automatically — they are
+the thing an operator needs to inspect and requeue. Setting `Retention` negative
+disables pruning entirely.
+**Why:** without this, memory grows for the lifetime of the process. With it,
+"what happened to message 7?" stops being answerable after the window.
+**Cost:** history is lost at the window boundary. That is acceptable only because
+durability is coming — once the event log is on disk, the log holds the history
+and RAM holds only what is live. Until then, raise `Retention` if you need longer
+recall.
+
+### Dead-letter listing is paginated and omits bodies by default · *decided 2026-12-02*
+`GET /dead?limit=100&after=<id>` returns a page and a cursor. Bodies are included
+only with `include_bodies=true`.
+**Why:** the old behaviour returned every dead message with its full body in one
+response. At 50,000 dead letters that is a ~100MB response built inside the
+actor's goroutine — which means **every worker on that queue stalls** until the
+copy finishes. One operator curling a debug endpoint could take the queue down.
+**Cost:** clients must follow a cursor. `limit` is capped at 1000.
+
+---
+
+## Deduplication
+
+### Publish dedupe over a time window, half-open
+A second publish with the same `dedupe_key` inside the window returns the first
+message's ID and enqueues nothing, so a retrying *producer* can't create two
+jobs.
+**Cost:** it is a window, not a permanent guarantee — the key is forgotten after
+`dedupe_window_ms` (default 5 minutes) and a publish after that creates a new
+message. Keys are pruned by the sweep.
+
+### A deduplicated publish answers `200`, not `201`
+Nothing was created.
+**Cost:** none; the response also carries `"deduplicated": true`.
+
+---
+
+## Shape of the Go API
+
+### A plain `Config` struct, not functional options
+`queue.New(queue.Config{})` with every field zero is valid and produces working
+defaults — Pillar 1 applied to the library itself.
+**Cost:** adding a required option is a breaking change. Easy to swap later if
+the option list grows.
+
+### `internal/` packages
+Nothing outside this module can import them: a compiler-enforced "not a public
+API yet".
+**Cost:** the Go packages can't be consumed by other projects until they're
+deliberately promoted out of `internal/`.
+
+### Stubs return zero values, never `panic("TODO")`
+A panic aborts the whole test binary on the first test; zero values let every
+test fail with a readable message.
+**Cost:** none. (A process rule, kept here because it shaped how the first
+milestone was built.)
+
+---
+
+## Proposed, not yet built
+
+### The SDK surface · *PROPOSED*
+```ts
+await relaymq.publish("emails", { to: "ada@example.com" });
+
+relaymq.consume("emails", async (job) => {
+  await sendEmail(job.body);        // lease auto-extended while this runs
+});                                  // ack on return, nack on throw
+```
+A tiny surface over the existing HTTP API: publish, consume, and automatic lease
+extension while a handler runs (which is what the `extend` endpoint exists for).
+Ack on return, nack on throw, so the common path has no ceremony at all — the
+zustand-vs-redux north star from `CLAUDE.md`.
+**Open:** whether `consume` manages its own concurrency or hands that to the
+caller. See [ROADMAP.md](ROADMAP.md).

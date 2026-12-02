@@ -158,7 +158,7 @@ func TestMethodRoutingRejectsWrongMethod(t *testing.T) {
 // Queues
 // ---------------------------------------------------------------------------
 
-func TestPutQueueCreatesThenReturnsExisting(t *testing.T) {
+func TestPutQueueCreatesThenReconfigures(t *testing.T) {
 	srv := newTestServer(t)
 
 	status, raw := do(t, srv, "PUT", "/v1/queues/emails", `{"lease_ms":5000,"max_attempts":3}`)
@@ -171,14 +171,35 @@ func TestPutQueueCreatesThenReturnsExisting(t *testing.T) {
 		t.Errorf("queue = %+v, want emails / 5000ms / 3", q)
 	}
 
-	// Second PUT is create-or-get: 200, and the config must not change.
-	status, raw = do(t, srv, "PUT", "/v1/queues/emails", `{"lease_ms":99000,"max_attempts":99}`)
+	// A second PUT reconfigures: 200 because nothing was created, and the
+	// response carries the new config.
+	status, raw = do(t, srv, "PUT", "/v1/queues/emails", `{"lease_ms":9000,"max_attempts":9}`)
 	if status != http.StatusOK {
 		t.Fatalf("second PUT status = %d, want 200 (body %s)", status, raw)
 	}
 	decodeInto(t, raw, &q)
-	if q.Config.LeaseMS != 5000 || q.Config.MaxAttempts != 3 {
-		t.Errorf("config changed to %+v, want it unchanged at 5000ms / 3", q.Config)
+	if q.Config.LeaseMS != 9000 || q.Config.MaxAttempts != 9 {
+		t.Errorf("config = %+v, want it reconfigured to 9000ms / 9", q.Config)
+	}
+
+	// And a later GET must agree, rather than reporting a stale copy.
+	status, raw = do(t, srv, "GET", "/v1/queues/emails", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET status = %d, want 200 (body %s)", status, raw)
+	}
+	decodeInto(t, raw, &q)
+	if q.Config.LeaseMS != 9000 || q.Config.MaxAttempts != 9 {
+		t.Errorf("GET config = %+v, want 9000ms / 9", q.Config)
+	}
+
+	// An omitted field takes its default, exactly as it does at creation.
+	status, raw = do(t, srv, "PUT", "/v1/queues/emails", `{"max_attempts":2}`)
+	if status != http.StatusOK {
+		t.Fatalf("third PUT status = %d, want 200 (body %s)", status, raw)
+	}
+	decodeInto(t, raw, &q)
+	if q.Config.LeaseMS != 30000 || q.Config.MaxAttempts != 2 {
+		t.Errorf("config = %+v, want lease_ms back at its 30000 default and max_attempts 2", q.Config)
 	}
 }
 
@@ -1011,8 +1032,87 @@ func TestListDeadMessages(t *testing.T) {
 			t.Errorf("message %d has no dead_since", m.ID)
 		}
 	}
+	// Bodies are opt-in, so this default listing must not carry them.
+	for _, m := range listing.Messages {
+		if len(m.Body) != 0 {
+			t.Errorf("message %d carried a body (%s) without include_bodies", m.ID, m.Body)
+		}
+	}
+
+	status, raw = do(t, srv, "GET", "/v1/queues/poison/dead?include_bodies=true", "")
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %s)", status, raw)
+	}
+	decodeInto(t, raw, &listing)
+	if len(listing.Messages) != 2 {
+		t.Fatalf("listed %d dead messages, want 2 (body %s)", len(listing.Messages), raw)
+	}
 	if !bytes.Contains(listing.Messages[0].Body, []byte(`"a"`)) {
 		t.Errorf("body = %s, want the original payload", listing.Messages[0].Body)
+	}
+}
+
+func TestListDeadPaginates(t *testing.T) {
+	srv := newTestServer(t)
+	if status, _ := do(t, srv, "PUT", "/v1/queues/poison", `{"max_attempts":1,"backoff_base_ms":-1}`); status != http.StatusCreated {
+		t.Fatal("PUT failed")
+	}
+
+	ids := make([]int64, 0, 5)
+	for i := 0; i < 5; i++ {
+		ids = append(ids, killViaAPI(t, srv, "poison", `{"job":"x"}`, 1))
+	}
+
+	var seen []queue.MessageID
+	after := ""
+	for page := 0; ; page++ {
+		if page > 10 {
+			t.Fatal("paging did not terminate")
+		}
+		status, raw := do(t, srv, "GET", "/v1/queues/poison/dead?limit=2"+after, "")
+		if status != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body %s)", status, raw)
+		}
+		var got deadPageBody
+		decodeInto(t, raw, &got)
+		if got.Total != 5 {
+			t.Errorf("total = %d, want 5 on every page", got.Total)
+		}
+		if len(got.Messages) > 2 {
+			t.Fatalf("page held %d messages, want at most the limit of 2", len(got.Messages))
+		}
+		for _, m := range got.Messages {
+			seen = append(seen, m.ID)
+		}
+		if got.NextAfter == 0 {
+			break
+		}
+		after = fmt.Sprintf("&after=%d", got.NextAfter)
+	}
+
+	if len(seen) != 5 {
+		t.Fatalf("paging returned %d messages in all, want 5", len(seen))
+	}
+	for i, id := range seen {
+		if id != queueID(ids[i]) {
+			t.Errorf("message %d of the paged listing = %d, want %d", i, id, ids[i])
+		}
+	}
+}
+
+func TestListDeadRejectsBadPagingParameters(t *testing.T) {
+	srv := newTestServer(t)
+	if status, _ := do(t, srv, "PUT", "/v1/queues/poison", ""); status != http.StatusCreated {
+		t.Fatal("PUT failed")
+	}
+
+	for _, q := range []string{"?limit=0", "?limit=-1", "?limit=abc", "?after=nope", "?include_bodies=maybe"} {
+		status, raw := do(t, srv, "GET", "/v1/queues/poison/dead"+q, "")
+		if status != http.StatusBadRequest {
+			t.Errorf("GET %s status = %d, want 400 (body %s)", q, status, raw)
+			continue
+		}
+		assertErrorCode(t, raw, "invalid_request")
 	}
 }
 
@@ -1124,7 +1224,11 @@ func TestQueueConfigReportsBackoffAndDedupe(t *testing.T) {
 
 	var q queueBody
 	decodeInto(t, raw, &q)
-	want := queueConfigBody{LeaseMS: 1000, MaxAttempts: 4, BackoffBaseMS: 250, BackoffMaxMS: 9000, DedupeWindowMS: 60000}
+	want := queueConfigBody{
+		LeaseMS: 1000, MaxAttempts: 4,
+		BackoffBaseMS: 250, BackoffMaxMS: 9000, DedupeWindowMS: 60000,
+		RetentionMS: 600000, // the default, since the request did not set it
+	}
 	if q.Config != want {
 		t.Errorf("config = %+v, want %+v", q.Config, want)
 	}
