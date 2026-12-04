@@ -283,10 +283,13 @@ the thing an operator needs to inspect and requeue. Setting `Retention` negative
 disables pruning entirely.
 **Why:** without this, memory grows for the lifetime of the process. With it,
 "what happened to message 7?" stops being answerable after the window.
-**Cost:** history is lost at the window boundary. That is acceptable only because
-durability is coming — once the event log is on disk, the log holds the history
-and RAM holds only what is live. Until then, raise `Retention` if you need longer
-recall.
+**Cost:** history is lost at the window boundary. Raise `Retention` if you need
+longer recall.
+*Corrected 2026-12-04:* this entry used to say that once the log was on disk "the
+log holds the history". It does not. The write-ahead log is compacted into a
+snapshot of **live** state (see Durability below), so an acked message that
+retention has pruned is gone from disk too after the next compaction. The log is
+for recovery, not an archive. A long-lived history is a separate feature.
 
 ### Dead-letter listing is paginated and omits bodies by default · *decided 2026-12-02*
 `GET /dead?limit=100&after=<id>` returns a page and a cursor. Bodies are included
@@ -334,6 +337,119 @@ A panic aborts the whole test binary on the first test; zero values let every
 test fail with a readable message.
 **Cost:** none. (A process rule, kept here because it shaped how the first
 milestone was built.)
+
+---
+
+## Durability
+
+### Durable by default, at `./relaymq-data` · *decided with Manuchim 2026-12-04*
+With no `--data-dir` / `RELAYMQ_DATA_DIR`, the broker persists to `relaymq-data`
+beside wherever it was started. `--data-dir=memory` turns persistence off and
+logs a warning at startup. An explicitly empty `--data-dir=` is refused rather
+than guessed at.
+**Why:** a broker that loses jobs on restart is not a broker, and the zero-config
+path is the one most people take — so it has to be the safe one.
+**Cost:** a first run quietly creates a folder. Two brokers started in the same
+folder would share it, which is why the data dir is locked (below).
+
+### Group commit: confirm only after fsync, batch the fsyncs · *decided with Manuchim 2026-12-04*
+Each queue's actor runs one command, then every command already waiting in its
+channel (up to 64), then fsyncs **once** and only then confirms them all. While
+that fsync runs, the next batch piles up.
+**Why:** `201 Created` must mean the message survives a power cut, so nothing is
+confirmed before its fsync. But one fsync per operation would cap a queue at a
+few hundred operations a second — on macOS `File.Sync` is `F_FULLFSYNC`, about
+3ms here. Batching keeps the guarantee and recovers the throughput: in the test
+suite, 1,000 concurrent publishes took 35 fsyncs.
+**Cost:** a single sequential client pays one fsync of latency per operation
+(~3–5ms on this machine). There is no "fast but lossy" knob — deliberately, until
+someone needs one. Supersedes the 2026-10-26 journal rule to default to a 100ms
+fsync interval.
+
+### One log per queue, owned by its actor
+`relaymq-data/queues/<hex of the queue name>/` holds that queue's snapshot and wal.
+**Why:** the actor already owns the queue, so it owns the log too. Appends,
+fsyncs and compaction all happen on one goroutine with no lock, and compaction
+cannot race an append because there is nobody else to append. Hex names keep
+any queue name (`a/b`, `..`) inside the data dir, and keep `Jobs` and `jobs`
+distinct on a case-insensitive filesystem.
+**Cost:** N queues means N files and N fsync streams instead of one shared one.
+Queue names are capped at 100 bytes so the hex directory name fits a 255-byte
+path component; the cap applies in memory too, so nothing breaks when you turn
+durability on.
+
+### The log is the event stream; `Event` grew to carry what replay needs
+`published` now carries `Body` and `DedupeKey`; `received` and `lease_extended`
+carry `LeaseDeadline`. Config changes are logged as their own record.
+**Why:** a second description of the queue would have to be kept in sync with
+the first; the events already were the history. `LeaseDeadline` cannot be
+derived as `At + LeaseTimeout`, because a reconfigure can change the timeout
+between two events. `Body` is a `string`, not a `[]byte`, so `Event` stays
+comparable.
+**Cost:** every sink now sees every payload. Pruning (retention, dedupe expiry)
+is not a transition, emits nothing and is not logged; replay re-derives it on
+the next sweep. One visible consequence: an acked message pruned under a short
+`Retention` that was later lengthened comes back after a restart until it ages
+out again.
+
+### Replay applies events as facts, not as operations
+`Queue.Apply` sets a message to what the event says happened; it never calls
+`Nack` or `Receive` again.
+**Why:** re-running an operation would re-roll its jitter, re-read the clock and
+re-read the config. Applying the recorded outcome makes replay deterministic.
+Impossible transitions are refused with `ErrReplay` instead of being guessed
+around.
+**Cost:** the replay code is a second implementation of each transition, so it
+can drift from the live one. A property test pins them together: 200 seeded
+random histories, each rebuilt from its log and from a mid-run snapshot, must
+equal the original exactly.
+
+### A torn tail is truncated; damage anywhere else refuses to start
+**Why:** a crash mid-append leaves a partial final record, and that record was
+never confirmed (confirmation follows fsync), so dropping it loses nothing. It
+is logged with its size. Damage *before* the last record hit data a client was
+told was safe, so silently dropping it would lose confirmed work. The broker
+exits with the file, the byte offset, and what to do, and leaves the files
+untouched.
+**Cost:** one ambiguous case. A corrupted length field near the end that claims
+more bytes than the file has looks the same as a torn write, and is treated as
+one. The CRC covers the length, which catches it whenever the claimed payload
+fits.
+
+### Compaction by generation files, on the actor
+Snapshot K+1 is written to a temp file, fsynced and renamed into place (the
+commit point), then wal K+1 is started and generation K deleted. It runs when the
+wal passes 64 MiB and on every clean shutdown.
+**Why:** a crash at any step leaves at least one complete generation and the
+highest snapshot wins, so no sequence numbers are needed. Shutting down with a
+compaction makes the next start read one file.
+**Cost:** the queue pauses while its snapshot is written, the same trade as the
+dead-letter listing.
+
+### A failed fsync poisons the queue until restart → `503 storage_unavailable`
+After a failed write or fsync, that queue refuses every operation, reads
+included. Other queues carry on.
+**Why:** after a failed fsync the kernel may already have dropped the dirty
+pages and cleared the error, so a retry that "succeeds" proves nothing (the 2018
+PostgreSQL "fsyncgate"). Memory now holds changes that may not be on disk, so
+nothing it reports can be trusted. Restarting replays what really is on disk.
+**Cost:** one bad disk write takes a queue out of service until someone restarts
+the broker. The producer whose publish failed must assume it may or may not have
+happened — at-least-once, as always.
+
+### The data dir is locked with `flock`
+**Why:** with a default path, starting two brokers in the same folder is easy,
+and they would interleave appends and corrupt every log. The kernel releases a
+`flock` when the process dies however it dies, so a crash never leaves a stale
+lock to clean up by hand.
+**Cost:** Unix only. On other platforms the lock is a no-op.
+
+### Every time on the wire is UTC
+**Why:** a time replayed from the log is UTC; one read from the live clock was in
+the server's zone. Without this, `lease_deadline` changed format across a
+restart.
+**Cost:** API output changed from the server's offset (`+01:00`) to `Z`. Same
+instants; any RFC 3339 parser reads both.
 
 ---
 

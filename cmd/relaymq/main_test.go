@@ -2,17 +2,34 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
+// client is used for every request in these tests. Keep-alives are off
+// because the default Transport can dial a spare connection while it waits
+// for an idle one and then park it unused; the server sees that connection
+// as StateNew, and http.Server.Shutdown waits up to 5 seconds for a StateNew
+// connection before treating it as idle. That made a restart test take
+// 0.07s or 5.9s at random (LEARNINGS 2026-12-04).
+var client = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
 // noEnv is an environment with nothing in it.
 func noEnv(string) string { return "" }
+
+// tempDataDir is an environment whose only setting is a fresh data dir, so a
+// test that starts the broker never writes ./relaymq-data into the package.
+func tempDataDir(t *testing.T) func(string) string {
+	return envWith(map[string]string{"RELAYMQ_DATA_DIR": t.TempDir()})
+}
 
 func envWith(pairs map[string]string) func(string) string {
 	return func(key string) string { return pairs[key] }
@@ -85,15 +102,111 @@ func TestAddrPrecedence(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolveAddr(tc.args, envWith(tc.env), io.Discard)
+			got, err := resolveConfig(tc.args, envWith(tc.env), io.Discard)
 
 			if (err == nil) != tc.wantOK {
 				t.Fatalf("error = %v, wantOK = %v", err, tc.wantOK)
 			}
-			if tc.wantOK && got != tc.want {
-				t.Errorf("addr = %q, want %q", got, tc.want)
+			if tc.wantOK && got.addr != tc.want {
+				t.Errorf("addr = %q, want %q", got.addr, tc.want)
 			}
 		})
+	}
+}
+
+func TestDataDirPrecedence(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   []string
+		env    map[string]string
+		want   string // "" means in-memory
+		wantOK bool
+	}{
+		{"nothing set is durable at the default path", nil, nil, DefaultDataDir, true},
+		{"env only", nil, map[string]string{"RELAYMQ_DATA_DIR": "/var/lib/rmq"}, "/var/lib/rmq", true},
+		{"flag only", []string{"--data-dir", "/srv/rmq"}, nil, "/srv/rmq", true},
+		{"flag beats env", []string{"--data-dir", "/srv/rmq"}, map[string]string{"RELAYMQ_DATA_DIR": "/var/lib/rmq"}, "/srv/rmq", true},
+		{"empty env falls through to the default", nil, map[string]string{"RELAYMQ_DATA_DIR": ""}, DefaultDataDir, true},
+		{"memory as a flag turns persistence off", []string{"--data-dir=memory"}, nil, "", true},
+		{"memory in the env turns persistence off", nil, map[string]string{"RELAYMQ_DATA_DIR": "memory"}, "", true},
+		{"an explicitly empty flag is refused", []string{"--data-dir="}, nil, "", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveConfig(tc.args, envWith(tc.env), io.Discard)
+
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("error = %v, wantOK = %v", err, tc.wantOK)
+			}
+			if tc.wantOK && got.dataDir != tc.want {
+				t.Errorf("data dir = %q, want %q", got.dataDir, tc.want)
+			}
+		})
+	}
+}
+
+// TestMessagesSurviveARestartOnlyWithADataDir runs the binary twice over the
+// same data dir: publish in the first run, stop it, receive in the second.
+func TestMessagesSurviveARestartOnlyWithADataDir(t *testing.T) {
+	tests := []struct {
+		name         string
+		dataDir      func(t *testing.T) string
+		wantSurvives bool
+	}{
+		{"with a data dir", func(t *testing.T) string { return t.TempDir() }, true},
+		{"in memory", func(*testing.T) string { return InMemory }, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			env := envWith(map[string]string{"RELAYMQ_DATA_DIR": tc.dataDir(t)})
+
+			first := startBroker(t, env)
+			post(t, "http://"+first.addr+"/v1/queues/jobs/messages", `{"body":{"job":"survive"}}`)
+			first.stop(t)
+
+			second := startBroker(t, env)
+			defer second.stop(t)
+			resp, err := client.Post("http://"+second.addr+"/v1/queues/jobs/receive?consumer=c1", "application/json", nil)
+			if err != nil {
+				t.Fatalf("receive: %v", err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			survived := resp.StatusCode == http.StatusOK && strings.Contains(string(body), `"survive"`)
+			if survived != tc.wantSurvives {
+				t.Errorf("after a restart, receive answered %d %s; message survived = %v, want %v", resp.StatusCode, body, survived, tc.wantSurvives)
+			}
+		})
+	}
+}
+
+func TestADamagedDataDirStopsTheBrokerBeforeItListens(t *testing.T) {
+	dir := t.TempDir()
+	queueDir := filepath.Join(dir, "queues", fmt.Sprintf("%x", "jobs"))
+	if err := os.MkdirAll(queueDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(queueDir, "0000000000000000.wal"), []byte("not a wal at all"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	addr := freeAddr(t)
+	var stdout, stderr strings.Builder
+	code := run(context.Background(), []string{"--addr", addr}, envWith(map[string]string{"RELAYMQ_DATA_DIR": dir}), &stdout, &stderr)
+
+	if code != exitError {
+		t.Errorf("exit code = %d, want %d", code, exitError)
+	}
+	for _, want := range []string{`queue "jobs"`, "corrupt", "left exactly as found"} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr does not mention %q:\n%s", want, stderr.String())
+		}
+	}
+	if _, err := client.Get("http://" + addr + "/healthz"); err == nil {
+		t.Error("the broker is listening despite refusing its data dir")
 	}
 }
 
@@ -106,7 +219,7 @@ func TestListenFailureExitsWithAnError(t *testing.T) {
 	defer blocker.Close()
 
 	var stdout, stderr strings.Builder
-	code := run(context.Background(), []string{"--addr", blocker.Addr().String()}, noEnv, &stdout, &stderr)
+	code := run(context.Background(), []string{"--addr", blocker.Addr().String()}, tempDataDir(t), &stdout, &stderr)
 
 	if code != exitError {
 		t.Errorf("exit code = %d, want %d", code, exitError)
@@ -132,7 +245,7 @@ func TestServesThenShutsDownCleanly(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		code = run(ctx, []string{"--addr", addr}, noEnv, &stdout, &lockedWriter{mu: &mu, w: &stderr})
+		code = run(ctx, []string{"--addr", addr}, tempDataDir(t), &stdout, &lockedWriter{mu: &mu, w: &stderr})
 	}()
 
 	// Publish a message so the shutdown has a live queue goroutine to stop.
@@ -165,7 +278,7 @@ func TestServesThenShutsDownCleanly(t *testing.T) {
 	}
 
 	// The listener must really be gone, not just reported closed.
-	if _, err := http.Get("http://" + addr + "/healthz"); err == nil {
+	if _, err := client.Get("http://" + addr + "/healthz"); err == nil {
 		t.Error("the server still answers after shutdown")
 	}
 }
@@ -206,7 +319,7 @@ func waitForHealth(t *testing.T, addr string) {
 
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := http.Get("http://" + addr + "/healthz")
+		resp, err := client.Get("http://" + addr + "/healthz")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -221,7 +334,7 @@ func waitForHealth(t *testing.T, addr string) {
 func post(t *testing.T, url, body string) {
 	t.Helper()
 
-	resp, err := http.Post(url, "application/json", strings.NewReader(body))
+	resp, err := client.Post(url, "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("POST %s: %v", url, err)
 	}
@@ -229,5 +342,36 @@ func post(t *testing.T, url, body string) {
 	if resp.StatusCode != http.StatusCreated {
 		raw, _ := io.ReadAll(resp.Body)
 		t.Fatalf("POST %s status = %d, want 201 (%s)", url, resp.StatusCode, raw)
+	}
+}
+
+// runningBroker is a broker started by run() on its own goroutine.
+type runningBroker struct {
+	addr   string
+	cancel context.CancelFunc
+	done   chan int
+}
+
+func startBroker(t *testing.T, env func(string) string) *runningBroker {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	rb := &runningBroker{addr: freeAddr(t), cancel: cancel, done: make(chan int, 1)}
+	go func() {
+		rb.done <- run(ctx, []string{"--addr", rb.addr}, env, io.Discard, io.Discard)
+	}()
+	waitForHealth(t, rb.addr)
+	return rb
+}
+
+func (rb *runningBroker) stop(t *testing.T) {
+	t.Helper()
+	rb.cancel()
+	select {
+	case code := <-rb.done:
+		if code != exitOK {
+			t.Errorf("broker exit code = %d, want %d", code, exitOK)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("broker did not stop")
 	}
 }

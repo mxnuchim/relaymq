@@ -11,6 +11,7 @@ package queue
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -145,11 +146,26 @@ func logEvents(t *testing.T, got, want []Event) {
 	t.Helper()
 	t.Logf("full sequence:")
 	for i, e := range got {
-		t.Logf("  got [%d] %s id=%s consumer=%q attempt=%d cause=%s", i, e.Type, e.MessageID, e.ConsumerID, e.Attempt, e.Cause)
+		t.Logf("  got [%d] %s", i, describeEvent(e))
 	}
 	for i, e := range want {
-		t.Logf("  want[%d] %s id=%s consumer=%q attempt=%d cause=%s", i, e.Type, e.MessageID, e.ConsumerID, e.Attempt, e.Cause)
+		t.Logf("  want[%d] %s", i, describeEvent(e))
 	}
+}
+
+// describeEvent prints every field of an event that can differ, so a got/want
+// pair that fails == never prints as two identical lines.
+func describeEvent(e Event) string {
+	return fmt.Sprintf("%s id=%s consumer=%q attempt=%d cause=%s available=%s lease_deadline=%s body=%q dedupe=%q at=%s",
+		e.Type, e.MessageID, e.ConsumerID, e.Attempt, e.Cause,
+		fmtTime(e.AvailableAt), fmtTime(e.LeaseDeadline), e.Body, e.DedupeKey, fmtTime(e.At))
+}
+
+func fmtTime(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // ---------------------------------------------------------------------------
@@ -230,7 +246,7 @@ func TestPublishMakesMessageReady(t *testing.T) {
 	assertReadyOrder(t, q, id)
 
 	assertEvents(t, sink.drain(), []Event{
-		{Type: EventPublished, MessageID: id, ConsumerID: "", Attempt: 0, At: testEpoch},
+		{Type: EventPublished, MessageID: id, ConsumerID: "", Attempt: 0, Body: "job-1", At: testEpoch},
 	})
 }
 
@@ -372,7 +388,7 @@ func TestReceiveLeasesWithDeadlineAndAttempt(t *testing.T) {
 	}
 
 	assertEvents(t, sink.drain(), []Event{
-		{Type: EventReceived, MessageID: id, ConsumerID: "worker-1", Attempt: 1, At: receivedAt},
+		{Type: EventReceived, MessageID: id, ConsumerID: "worker-1", Attempt: 1, LeaseDeadline: receivedAt.Add(lease), At: receivedAt},
 	})
 }
 
@@ -927,10 +943,10 @@ func TestEventSequence(t *testing.T) {
 	}
 
 	assertEvents(t, sink.drain(), []Event{
-		{Type: EventPublished, MessageID: id, ConsumerID: "", Attempt: 0, At: publishedAt},
-		{Type: EventReceived, MessageID: id, ConsumerID: "c1", Attempt: 1, At: firstReceiveAt},
+		{Type: EventPublished, MessageID: id, ConsumerID: "", Attempt: 0, Body: "job", At: publishedAt},
+		{Type: EventReceived, MessageID: id, ConsumerID: "c1", Attempt: 1, LeaseDeadline: firstReceiveAt.Add(lease), At: firstReceiveAt},
 		{Type: EventNacked, MessageID: id, ConsumerID: "c1", Attempt: 1, Cause: CauseNack, At: nackedAt},
-		{Type: EventReceived, MessageID: id, ConsumerID: "c2", Attempt: 2, At: secondReceiveAt},
+		{Type: EventReceived, MessageID: id, ConsumerID: "c2", Attempt: 2, LeaseDeadline: secondReceiveAt.Add(lease), At: secondReceiveAt},
 		{Type: EventDeadLettered, MessageID: id, ConsumerID: "c2", Attempt: 2, Cause: CauseLeaseExpired, At: diedAt},
 	})
 	assertStats(t, q, Stats{Dead: 1})

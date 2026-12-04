@@ -122,6 +122,10 @@ type publishResponse struct {
 	Deduplicated bool `json:"deduplicated,omitempty"`
 }
 
+// Every time on the wire is UTC. A time read back from the write-ahead log
+// is UTC while one read from the live clock is in the server's zone; without
+// this, the same field would change format across a restart. The handlers
+// call .UTC() where they build these bodies.
 type extendResponse struct {
 	LeaseDeadline time.Time `json:"lease_deadline"`
 }
@@ -316,7 +320,7 @@ func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request) {
 		ID:            d.ID,
 		Body:          json.RawMessage(d.Body),
 		Attempt:       d.Attempt,
-		LeaseDeadline: d.LeaseDeadline,
+		LeaseDeadline: d.LeaseDeadline.UTC(),
 	})
 }
 
@@ -354,7 +358,7 @@ func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request) {
 	}
 	// 200 with the new deadline, not 204: the caller needs to know how long it
 	// has before the next heartbeat is due.
-	writeJSON(w, http.StatusOK, extendResponse{LeaseDeadline: deadline})
+	writeJSON(w, http.StatusOK, extendResponse{LeaseDeadline: deadline.UTC()})
 }
 
 func (s *Server) handleListDead(w http.ResponseWriter, r *http.Request) {
@@ -379,7 +383,7 @@ func (s *Server) handleListDead(w http.ResponseWriter, r *http.Request) {
 			Body:      json.RawMessage(m.Body),
 			Attempts:  m.Attempts,
 			Cause:     m.Cause.String(),
-			DeadSince: m.DeadSince,
+			DeadSince: m.DeadSince.UTC(),
 			DedupeKey: m.DedupeKey,
 		})
 	}
@@ -545,6 +549,13 @@ func (s *Server) writeError(w http.ResponseWriter, r *http.Request, err error) {
 
 	case errors.Is(err, broker.ErrShutdown):
 		s.write(w, http.StatusServiceUnavailable, "shutting_down", err)
+
+	case errors.Is(err, broker.ErrStorage):
+		// 503, not 500: the request was fine and the broker is not buggy,
+		// but it cannot make anything durable until it is restarted. The
+		// message says so. A producer that sees this must assume its
+		// publish may not have happened and retry after the restart.
+		s.write(w, http.StatusServiceUnavailable, "storage_unavailable", err)
 
 	case errors.Is(err, r.Context().Err()) && r.Context().Err() != nil:
 		// The client went away; no point writing a body it cannot read.

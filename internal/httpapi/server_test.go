@@ -1271,3 +1271,102 @@ func TestEndToEndPublishReceiveAck(t *testing.T) {
 		t.Errorf("stats = %+v, want everything settled", q.Stats)
 	}
 }
+
+func TestEveryBrokerErrorMapsToItsStatusAndCode(t *testing.T) {
+	s := New(nil, discardLogger())
+
+	cases := []struct {
+		err        error
+		wantStatus int
+		wantCode   string
+	}{
+		{fmt.Errorf("x: %w", broker.ErrQueueNotFound), http.StatusNotFound, "queue_not_found"},
+		{fmt.Errorf("x: %w", queue.ErrNotFound), http.StatusNotFound, "message_not_found"},
+		{fmt.Errorf("x: %w", queue.ErrWrongConsumer), http.StatusConflict, "wrong_consumer"},
+		{fmt.Errorf("x: %w", queue.ErrNotLeased), http.StatusConflict, "not_leased"},
+		{fmt.Errorf("x: %w", queue.ErrNotDead), http.StatusConflict, "not_dead"},
+		{fmt.Errorf("x: %w", broker.ErrInvalidName), http.StatusBadRequest, "invalid_request"},
+		{fmt.Errorf("x: %w", broker.ErrShutdown), http.StatusServiceUnavailable, "shutting_down"},
+		{fmt.Errorf("x: %w", broker.ErrStorage), http.StatusServiceUnavailable, "storage_unavailable"},
+		{fmt.Errorf("something nobody planned for"), http.StatusInternalServerError, "internal"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.wantCode, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			s.writeError(rec, httptest.NewRequest(http.MethodGet, "/", nil), tc.err)
+
+			var body struct {
+				Error struct{ Code string } `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("response body %q is not JSON: %v", rec.Body.String(), err)
+			}
+			if rec.Code != tc.wantStatus || body.Error.Code != tc.wantCode {
+				t.Errorf("%v answered %d %q, want %d %q", tc.err, rec.Code, body.Error.Code, tc.wantStatus, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestEveryTimeOnTheWireIsUTC(t *testing.T) {
+	// Run the server in a zone that is not UTC, or this test could pass on
+	// a UTC machine without the conversion. The tests here are sequential,
+	// and Local is swapped before this test's server starts and restored
+	// only after it has shut down (cleanups run last-registered first), so
+	// nothing reads it concurrently.
+	saved := time.Local
+	time.Local = time.FixedZone("WAT", 60*60)
+	t.Cleanup(func() { time.Local = saved })
+
+	srv := newTestServer(t)
+	if status, _ := do(t, srv, "PUT", "/v1/queues/jobs", `{"lease_ms":30000,"max_attempts":1,"backoff_base_ms":-1}`); status != http.StatusCreated {
+		t.Fatal("PUT failed")
+	}
+	publish(t, srv, "jobs", `1`)
+	publish(t, srv, "jobs", `2`)
+
+	_, received := do(t, srv, "POST", "/v1/queues/jobs/receive?consumer=c1", "")
+	_, extended := do(t, srv, "POST", "/v1/queues/jobs/messages/1/extend", `{"consumer":"c1"}`)
+	do(t, srv, "POST", "/v1/queues/jobs/receive?consumer=c2", "")
+	do(t, srv, "POST", "/v1/queues/jobs/messages/2/nack", `{"consumer":"c2"}`)
+	_, dead := do(t, srv, "GET", "/v1/queues/jobs/dead", "")
+
+	for _, tc := range []struct {
+		endpoint, field string
+		raw             []byte
+	}{
+		{"receive", "lease_deadline", received},
+		{"extend", "lease_deadline", extended},
+		{"dead listing", "dead_since", dead},
+	} {
+		var generic map[string]any
+		decodeInto(t, tc.raw, &generic)
+		value := findString(generic, tc.field)
+		if !strings.HasSuffix(value, "Z") {
+			t.Errorf("%s answered %s = %q, want a UTC time ending in Z (body %s)", tc.endpoint, tc.field, value, tc.raw)
+		}
+	}
+}
+
+// findString returns the first string value stored under key anywhere in a
+// decoded JSON document.
+func findString(v any, key string) string {
+	switch v := v.(type) {
+	case map[string]any:
+		if s, ok := v[key].(string); ok {
+			return s
+		}
+		for _, child := range v {
+			if s := findString(child, key); s != "" {
+				return s
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if s := findString(child, key); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}

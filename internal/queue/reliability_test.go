@@ -44,7 +44,7 @@ func TestPublishWithDelayStartsDelayed(t *testing.T) {
 	}
 
 	assertEvents(t, sink.drain(), []Event{
-		{Type: EventPublished, MessageID: id, Attempt: 0, AvailableAt: testEpoch.Add(5 * time.Second), At: testEpoch},
+		{Type: EventPublished, MessageID: id, Attempt: 0, AvailableAt: testEpoch.Add(5 * time.Second), Body: "later", At: testEpoch},
 	})
 
 	// Exactly at the deadline is not yet due, matching lease expiry.
@@ -300,7 +300,7 @@ func TestExtendPushesTheDeadlineOut(t *testing.T) {
 		t.Error("Extend did not move the deadline forward")
 	}
 	assertEvents(t, sink.drain(), []Event{
-		{Type: EventLeaseExtended, MessageID: id, ConsumerID: "c1", Attempt: 1, At: extendedAt},
+		{Type: EventLeaseExtended, MessageID: id, ConsumerID: "c1", Attempt: 1, LeaseDeadline: newDeadline, At: extendedAt},
 	})
 
 	// Past the ORIGINAL deadline, the message must still be held.

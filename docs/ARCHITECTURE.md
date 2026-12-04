@@ -7,7 +7,9 @@ Read [CONCEPTS.md](CONCEPTS.md) first if the words *lease*, *actor*, *channel* o
 
 ## The shape of it
 
-Four layers, each knowing only the one below it.
+Four layers, each knowing only the one below it. Beside layer 2 sits
+`internal/wal`, the write-ahead log. Only the broker uses it, and it knows
+nothing about concurrency either.
 
 ![cmd/relaymq over internal/httpapi over internal/broker over internal/queue](diagrams/layers.svg)
 
@@ -20,26 +22,34 @@ Concurrency is a separate, thin layer on top that contains no queue logic at all
 ## The file map
 
 ```
-cmd/relaymq/main.go          CLI entry, flags, graceful shutdown        145
+cmd/relaymq/main.go          CLI entry, flags, recovery, graceful shutdown 240
 
 internal/queue/              ← layer 1: pure state machine
   state.go      the five states + String()                              46
   id.go         MessageID (a uint64, counts from 1)                     33
   clock.go      Clock interface, so tests control time                  31
   errors.go     the error values callers can get back                   54
-  event.go      the event model and the transition contract            170
-  queue.go      the state machine itself                               840
-  queue_test.go              state-machine tests                      1089
-  reliability_test.go        backoff, delay, dedupe, DLQ tests          750
+  event.go      the event model and the transition contract            191
+  queue.go      the state machine itself                              1011
+  replay.go     Apply, Snapshot, Restore: rebuilding after a restart   366
+  queue_test.go              state-machine tests                      1105
+  reliability_test.go        backoff, delay, dedupe, DLQ tests         993
+  replay_test.go             replay property test, refusals            350
 
-internal/broker/             ← layer 2: concurrency
-  actor.go      one goroutine owning one queue                         207
-  broker.go     the map of named queues, long polling                  527
-  broker_test.go             concurrency and stress tests              956
+internal/wal/                ← beside layer 2: the write-ahead log
+  wal.go        framing, torn-tail recovery, compaction, poisoning     738
+  wal_test.go                round trip, every tail case, crash steps  456
+
+internal/broker/             ← layer 2: concurrency (and durability wiring)
+  actor.go      one goroutine owning one queue, group commit           390
+  broker.go     named queues, Open/recovery, long polling              867
+  lock_unix.go  flock on the data dir                                   39
+  broker_test.go             concurrency and stress tests             1066
+  durable_test.go            restart, crash images, fsync failure      619
 
 internal/httpapi/            ← layer 3: the wire
-  server.go     routes, JSON shapes, error mapping                     549
-  server_test.go             endpoint and error-mapping tests         1169
+  server.go     routes, JSON shapes, error mapping                     625
+  server_test.go             endpoint and error-mapping tests         1372
 
 docs/                        this documentation
 examples/curl.sh             the whole flow against a live broker
@@ -302,13 +312,17 @@ type command struct {
 	// run is executed on the actor goroutine, where exclusive access to the
 	// queue is guaranteed.
 	run  func(*queue.Queue)
-	done chan struct{}
+	done chan struct{} // closed once run has returned AND it is durable
+	err  error         // set before done closes if it could not be made durable
 }
 
 type actor struct {
 	name     string
 	config   QueueConfig
-	commands chan command    // buffered 64
+	commands chan *command   // buffered 64; pointers, so err reaches the caller
+
+	log    *wal.Log // nil for an in-memory broker; owned by the goroutine
+	broken error    // first storage failure; then every command is refused
 
 	closed chan struct{}
 
@@ -322,25 +336,50 @@ type actor struct {
 }
 ```
 
-The whole engine:
+The whole engine. It is a **group commit**: take one command, then everything
+already waiting behind it, run them all, fsync once, then confirm them all.
 
 ```go
 for {
 	select {
 	case <-ctx.Done():
-		return
+		return // deferred: compact and close the log
 
 	case cmd := <-a.commands:
-		cmd.run(q)
-		close(cmd.done)
+		batch = append(batch[:0], cmd)
+	drain:
+		for len(batch) < maxBatch { // take whatever is already waiting
+			select {
+			case next := <-a.commands:
+				batch = append(batch, next)
+			default:
+				break drain
+			}
+		}
+		for i := range batch {
+			if a.broken == nil {
+				batch[i].run(q)
+			}
+		}
+		err := a.commit(q) // one fsync for the whole batch; maybe compact
+		for i := range batch {
+			batch[i].err = err
+			close(batch[i].done) // the confirmation
+		}
 
 	case <-ticker.C:
 		// One pass does all the time-driven work: promote delayed
 		// messages, reclaim expired leases, forget stale dedupe keys.
 		q.Sweep()
+		_ = a.commit(q)
 	}
 }
 ```
+
+While one fsync is in flight, new commands pile up in the buffered channel and
+become the next batch, so a lone caller waits one fsync and a crowd shares a
+few. With no log (`--data-dir=memory`) `commit` returns immediately and this is
+the old loop.
 
 Callers go through one door, `do`, which also handles a dead actor and a
 cancelled caller:
@@ -428,6 +467,68 @@ A map of name → actor, plus resolution of per-queue config over the defaults.
 `Shutdown` cancels the derived context, releases parked consumers and waits for
 every goroutine to exit.
 
+`New` is in-memory only. `Open` is the durable constructor: it locks the data
+dir, then rebuilds **every** queue it finds before returning, so a damaged log
+fails startup instead of a request. Creating a queue on a durable broker writes
+and fsyncs its directory and first config record before the queue exists for
+anyone.
+
+---
+
+## Durability — `internal/wal`
+
+![Append each event and fsync before confirming; replay the log on startup to rebuild the queue](diagrams/write-ahead-log.svg)
+
+The log is the event stream on disk. Each queue's actor tees its events into its
+own `wal.Log` before anything else sees them:
+
+```go
+sink := teeSink{a.log, opts.Events}              // log first
+q := queue.New(cfg{Events: readinessSink{inner: sink, ...}})
+```
+
+**On disk:**
+
+```
+relaymq-data/
+  LOCK                                 flock'd while a broker runs
+  queues/6a6f6273/                     "jobs" in hex
+    0000000000000003.snap              JSON: config + queue.Snapshot
+    0000000000000003.wal               "RMQWAL1\n" then frames:
+                                       [u32 len][u32 crc32c(len‖payload)][JSON]
+```
+
+A record is either an event (times as unix nanoseconds, the body as base64) or a
+config. **Startup** reads the newest snapshot, then applies each wal record after
+it:
+
+```go
+q, _ := queue.Restore(cfg, snap.State)           // or queue.New on generation 0
+for _, r := range records {
+	if r.Config != nil { q.Reconfigure(decode(r.Config)); continue }
+	if err := q.Apply(*r.Event); err != nil { ... } // ErrReplay: refuse to start
+}
+```
+
+`Apply` sets the message to what the event recorded: the attempt count, the
+lease deadline, `AvailableAt`, dead or not. It never re-runs `Nack` or
+`Receive`, so jitter, the clock and the config cannot make replay disagree with
+what happened.
+
+**Recovery rules.** A torn final record (a cut-short header or payload, a CRC
+failure on the very last frame, a zero-filled tail) is truncated and reported.
+It was never confirmed. Anything else is `ErrCorrupt` and the broker refuses
+to start, leaving the file untouched.
+
+**Compaction** happens on the actor when the wal passes 64 MiB, and on clean
+shutdown. It writes snapshot K+1 to a `.tmp`, fsyncs it, renames it into place
+(the commit point), fsyncs the directory, starts wal K+1, then deletes
+generation K. A crash between any two steps leaves a complete generation.
+
+**Failure.** A failed write or fsync poisons the log. That queue answers every
+operation with `ErrStorage` (HTTP 503) until restart, because after a failed
+fsync no one knows what reached the disk.
+
 ---
 
 ## Layer 3 — `internal/httpapi`, the wire
@@ -477,7 +578,12 @@ string-sniffing, and no handler has to think about status codes.
 
 ## Layer 4 — `cmd/relaymq`, the binary
 
-`--addr` beats `RELAYMQ_ADDR` beats `:7070`. One non-obvious detail:
+`--addr` beats `RELAYMQ_ADDR` beats `:7070`, and `--data-dir` beats
+`RELAYMQ_DATA_DIR` beats `relaymq-data` (`memory` turns persistence off). The
+broker is opened, which means every queue is recovered, **before** the listener
+starts: a data dir that cannot be read stops the process with exit code 1 and a
+message saying which queue and what to do, and no request is ever served from a
+half-recovered broker. One non-obvious detail:
 
 ```go
 srv := &http.Server{
@@ -511,7 +617,10 @@ status.
 4. **actor goroutine** runs `q.Receive("worker-1")`.
 5. **queue** pops `ready[0]`, sets state `Leased`, increments attempts, sets the
    deadline, emits `EventReceived`, returns a copy of the body.
-6. Back up through the actor → broker → handler, which writes
+6. **actor** has drained any other waiting commands into the same batch; it
+   fsyncs the log once, which makes this `received` event durable, and only then
+   closes `done`. A lease that a crash could forget is never handed out.
+7. Back up through the actor → broker → handler, which writes
    `{"id":1,"body":{...},"attempt":1,"lease_deadline":"..."}`.
 
 If the queue was empty, step 5 returns nothing and the broker parks on the ready
@@ -539,3 +648,21 @@ one-event-per-transition rule.
 Others worth knowing about: the stolen-lease race, long-poll wake / timeout /
 cancel, eight consumers racing for one message with exactly one winner, shutdown
 with no leaked goroutines, and the full error-mapping table.
+
+Durability is tested at three levels:
+
+- **`replay_test.go`** — the property the log depends on. 200 seeded random
+  histories (every event type, plus reconfigures) are each rebuilt from their
+  log, and again from a mid-run snapshot plus the rest of the log. Both must
+  equal the original exactly.
+- **`wal_test.go`** — exact round trip (including a non-UTF-8 body), every torn
+  tail shape versus mid-file damage, the directory as a crash would leave it
+  between each compaction step, and a poisoned log after an injected fsync
+  failure.
+- **`durable_test.go`** — whole brokers. A *crash image* is a copy of a running
+  broker's data dir: every confirmed write has been fsynced and nothing else
+  has, so the copy is what a power cut would leave. Restarts from a clean
+  shutdown and from a crash image must rebuild leases, backoffs, dead letters,
+  dedupe keys, config and the ID sequence exactly. Also: concurrent publishes
+  share fsyncs, a failed fsync fails that operation and every later one, and a
+  second broker on the same dir is refused.

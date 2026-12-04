@@ -2,6 +2,7 @@
 bin/
 *.log
 .relaymq/
+relaymq-data/
 
 # Go
 /relaymq

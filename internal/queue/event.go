@@ -108,6 +108,23 @@ type Event struct {
 	// "delayed".
 	AvailableAt time.Time
 
+	// LeaseDeadline is when the lease ends, set only on received and
+	// lease_extended. It cannot be derived as At + LeaseTimeout on replay,
+	// because Reconfigure can change the timeout between two events, and it is
+	// what lets a UI say "lease expires in 12s".
+	LeaseDeadline time.Time
+
+	// Body and DedupeKey are set only on published. They are here because the
+	// write-ahead log is this event stream on disk (DECISIONS, durability): a
+	// replay has to recreate the message, so the event that created it must
+	// carry everything it was created with.
+	//
+	// Body is a string rather than a []byte so that Event stays comparable —
+	// a slice field would make == stop compiling. A string is immutable, so
+	// sinks cannot alias or corrupt the queue's copy either.
+	Body      string
+	DedupeKey string
+
 	At time.Time
 }
 
@@ -124,6 +141,10 @@ because only one transition happened (Leased -> Dead).
 	Ready    -> Leased   (Receive)         EventReceived       receiving consumer new attempt no. -
 	Leased   -> Acked    (Ack)             EventAcked          acking consumer    attempts so far -
 	Leased   -> Leased   (Extend)          EventLeaseExtended  the lease holder   attempts so far -
+
+	(Published carries Body and DedupeKey; received and lease_extended carry
+	LeaseDeadline. Every other event leaves those fields zero.)
+
 	Lsd -> Ready/Delayed (Nack)            EventNacked         nacking consumer   attempts so far nack
 	Lsd -> Ready/Delayed (ExpireLeases)    EventLeaseExpired   the lease holder   attempts so far lease_expired
 	Leased   -> Dead     (either)          EventDeadLettered   the lease holder   attempts so far whichever applies

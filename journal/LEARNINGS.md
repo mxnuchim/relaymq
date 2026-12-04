@@ -180,3 +180,53 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** A new test for forward-only reconfiguration.
 **Learning:** I wrote `if got := after.Sub(before); got > -time.Minute == false`, which is a double negative wrapped in operator precedence. It failed, and the failure message ("not shorter than the old one") contradicted the delta it printed (-59m59s, which is obviously shorter), so the test looked like it had found a bug in the code rather than in itself. Several minutes went to reading the implementation before reading the assertion.
 **Rule going forward:** State the condition the way you would say it out loud — "the new deadline must be far earlier" — then write that, and make the failure message print the number alongside what was expected of it. An assertion you have to parse is an assertion that will mislead you under pressure.
+
+## 2026-12-04 09:42 WAT — [design] Durability: fsync per event or batched → group commit (supersedes the 2026-10-26 fsync rule)
+**Context:** Durability milestone, open question 1. The 2026-10-26 rule said to default to an ~100ms fsync interval. The brief said a confirmation must follow durable bytes. Manuchim chose group commit.
+**Learning:** The choice looked like durability *versus* throughput, but that was a false trade. One fsync makes everything written before it durable, so the actor can run every command already waiting in its channel, fsync once, then confirm them all. While that fsync runs, the next batch fills the buffered channel by itself. The batch size adapts to the load, so there is no timer to tune and no window in which a confirmed write can be lost. Measured: on this Mac a bare fsync is ~3ms p50 and ~11ms max (Go's `File.Sync` is `F_FULLFSYNC` on darwin), and 1,000 concurrent publishes took 35 fsyncs in one test run. The cost is one fsync of latency for a single sequential client.
+**Rule going forward:** Confirm only after fsync, always. To make the disk faster, batch inside the owner's loop; never confirm early. The interval rule from 2026-10-26 is superseded. If a "fast but lossy" knob is ever wanted, it must be opt-in and named for what it gives up.
+
+## 2026-12-04 09:42 WAT — [design] Durability: one log per queue, not one per broker
+**Context:** Durability milestone, open question 2.
+**Learning:** A single broker-wide log would need a lock (every queue's goroutine appends to it), and compaction would need a consistent cut across all queues, which means sequence numbers per queue to stop a snapshot double-applying events written during it. Per-queue logs need none of that. The actor already owns the queue, so it owns the log, and nothing can append between taking a snapshot and retiring the old file, because the only appender is busy compacting. The actor pattern removed the hard part again, as it did for reconfiguration (2026-12-02).
+**Rule going forward:** Persisted state follows the same ownership as in-memory state: one owner per queue. Queue directory names are the queue name in hex. Never use a user-supplied string as a path component, both because of `..` and `/` and because macOS's default filesystem is case-insensitive.
+
+## 2026-12-04 09:42 WAT — [design] Durability: truncate a torn tail, refuse on damage anywhere else
+**Context:** Durability milestone, open question 3.
+**Learning:** The two kinds of damage mean different things. A partial final record is what a crash mid-append leaves. It was never fsynced, so it was never confirmed, and dropping it loses nothing a client was promised. A bad record with good records after it hit data that *was* confirmed, so carrying on would silently lose acknowledged work, and refusing is the only honest answer. One case is ambiguous: a corrupted length field near the end that runs past EOF looks exactly like a torn write. Putting the length under the CRC catches it whenever the claimed payload fits. A record whose checksum is valid but whose JSON won't decode is refused, not truncated: the checksum proves those are the bytes that were written.
+**Rule going forward:** Recovery may discard only what was never confirmed. When the evidence can't separate "never confirmed" from "confirmed and damaged", refuse, leave the files untouched, and say which file, which byte offset and what the operator can do.
+
+## 2026-12-04 09:42 WAT — [go] time.Time round-trips as the same instant but not as an equal value
+**Context:** Making replayed events compare equal to the originals.
+**Learning:** `==` on `time.Time` compares the wall time, the monotonic reading *and* the `*Location` pointer. A time from `time.Now()` carries a monotonic reading and `Local`; the same instant read back from JSON or from unix nanoseconds has neither. So the instants match but the values aren't equal, and `Event` (compared with `==` throughout the tests) would stop comparing. It also leaked into the API: a live `lease_deadline` printed `+01:00` while a replayed `dead_since` printed `Z`.
+**Rule going forward:** Persist times as unix nanoseconds and decode them to UTC. Normalise with `t.Round(0).UTC()` before comparing state. Render every time on the wire as UTC. (The one unrepresentable instant is exactly the unix epoch, because 0 encodes the zero time.)
+
+## 2026-12-04 09:42 WAT — [go] Body must not be a JSON string
+**Context:** The published event now carries the message body, as a `string` so `Event` stays comparable.
+**Learning:** `encoding/json` silently replaces invalid UTF-8 in a `string` with U+FFFD. A binary payload written to disk as a JSON string would come back altered, with no error. The on-disk record therefore uses `[]byte`, which encodes as base64, and the wal test round-trips a non-UTF-8 body.
+**Rule going forward:** Payload bytes are `[]byte` in anything that serialises, even when the in-memory type is a string.
+
+## 2026-12-04 09:42 WAT — [systems] A failed fsync poisons the log; never retry it (fsyncgate)
+**Context:** Deciding what the broker does when `Sync` returns an error.
+**Learning:** After a failed fsync, Linux (and others) may already have dropped the dirty pages and cleared the error, so a second fsync can return success while the data never reached the disk. PostgreSQL found this in 2018. Retrying gives false confidence. And the queue's memory already holds the change, so memory and disk disagree.
+**Rule going forward:** The first write or fsync failure poisons that queue's log. Every later operation on that queue, reads included, gets `ErrStorage` (HTTP 503) until restart, which replays what is really on disk. Other queues keep working.
+
+## 2026-12-04 09:42 WAT — [go] A command sent by value cannot carry its result back
+**Context:** Group commit needs to tell each caller whether its batch's fsync succeeded.
+**Learning:** I added `err` to `command`, set `batch[i].err` in the actor, and closed `done`. But `commands` was a `chan command`, so the actor held a *copy*. The caller's `err` would have stayed nil forever and a failed fsync would have reported success. I caught it reading the code back before running anything. The fsync-failure test would have caught it too.
+**Rule going forward:** If the receiver of a channel message must write a result the sender reads, send a pointer, or reply on a channel. The `close(done)` happens-before `<-done`, which makes the pointer write safe to read.
+
+## 2026-12-04 09:42 WAT — [go] http.Server.Shutdown can wait 5 seconds for a connection that never sent a request
+**Context:** A restart test took 0.07s or 5.9s, at random. The fsync benchmark had already ruled out the disk (11ms max).
+**Learning:** `Server.Shutdown` waits for active connections. It counts a connection in `StateNew` (accepted, no request read yet) as active until it is 5 seconds old. The default `http.Transport` sometimes dials a spare connection while waiting for an idle one, then parks it unused, so the server sees a `StateNew` connection and Shutdown stalls 5 seconds. The broker was fine; the test client caused it. Real clients can cause the same 5-second wait on a real shutdown, which is still inside the 10s grace.
+**Rule going forward:** Tests that start and stop servers use a client with `DisableKeepAlives: true`. A delay of almost exactly 5 seconds in shutdown means look for a `StateNew` connection before blaming the code.
+
+## 2026-12-04 09:42 WAT — [process] Verifying a live broker: wait for /healthz, and never hide curl's status
+**Context:** A kill -9 check showed one message fewer than expected. It looked like lost data.
+**Learning:** It wasn't. The wal held contiguous IDs, and the "missing" publish had never reached the broker. `sleep 0.5` was not long enough for the restarted broker to recover and listen, and `curl -s -o /dev/null` hid the refused connection. Reading the wal records directly settled it in a minute; the ID sequence was the proof.
+**Rule going forward:** In verification scripts, wait with `until curl -sf …/healthz`, never a fixed sleep, and print every request's status code. When something looks lost, check whether the ID sequence has a gap before suspecting the storage.
+
+## 2026-12-04 09:42 WAT — [process] examples/curl.sh had a latent race between two lapsing leases
+**Context:** The first run of the example against a durable broker showed `not_leased` where the demo promises `wrong_consumer`.
+**Learning:** The requeue step had worker-3 receive the revived message and never ack it, so its lease lapsed about when the deliberately abandoned message's did. Which one the next consumer got depended on the sweep tick and on jitter, so the demo was flaky before durability; the fsync latency just made the bad order likelier. The fix also makes the demo better: worker-3 acks the revived message, which shows the requeue working end to end.
+**Rule going forward:** A demo that relies on a lease expiring has to make sure no other lease is about to lapse. Run the example several times after any change that shifts timing.

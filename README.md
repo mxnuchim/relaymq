@@ -5,7 +5,9 @@ One binary, zero config, at-least-once delivery, and every state change
 observable.
 
 > Early development. Single node by design — no clustering, no replication.
-> Messages live in memory; persistence is not implemented yet.
+> Durable by default: every confirmed write is fsynced to `./relaymq-data`
+> before you get the response, and a restart (or a crash) picks up exactly
+> where it left off.
 
 ## 60-second quickstart
 
@@ -15,7 +17,8 @@ Build and start the broker:
 go build -o relaymq ./cmd/relaymq && ./relaymq
 ```
 
-It listens on `:7070`. Now, in another terminal, publish a job:
+It listens on `:7070` and keeps its queues in `./relaymq-data`, created on first
+run. Now, in another terminal, publish a job:
 
 ```bash
 curl -s -X POST localhost:7070/v1/queues/emails/messages -d '{"body":{"to":"ada@example.com"}}'
@@ -216,13 +219,16 @@ Every failure uses one envelope:
 | 409 | `wrong_consumer` | Leased, but to someone else. |
 | 409 | `not_dead` | Requeue was asked for on a message that is not dead-lettered. |
 | 503 | `shutting_down` | The broker is stopping. |
+| 503 | `storage_unavailable` | The queue could not make a change durable (a failed disk write or fsync). It refuses everything until the broker is restarted, which replays what is really on disk. A publish that got this may or may not have happened; retry it after the restart, ideally with a `dedupe_key`. |
+
+Times in responses (`lease_deadline`, `dead_since`) are always UTC.
 
 ## Documentation
 
 | | |
 |---|---|
-| **[docs/CONCEPTS.md](docs/CONCEPTS.md)** | The whole thing from first principles, with diagrams. Queues, leases, the state machine, concurrency, channels, the actor pattern, long polling, and how to deploy the binary. No assumed knowledge. |
-| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | What the code is and where. The four layers, the real code from each, one request traced end to end. |
+| **[docs/CONCEPTS.md](docs/CONCEPTS.md)** | The whole thing from first principles, with diagrams. Queues, leases, the state machine, concurrency, channels, the actor pattern, long polling, fsync and the write-ahead log, and how to deploy the binary. No assumed knowledge. |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | What the code is and where. The four layers, the write-ahead log, the real code from each, one request traced end to end. |
 | **[docs/DECISIONS.md](docs/DECISIONS.md)** | Every design decision, why, and what it cost. |
 | **[docs/ROADMAP.md](docs/ROADMAP.md)** | Where this is and what is next. |
 
@@ -230,11 +236,21 @@ Every failure uses one envelope:
 
 | | |
 |---|---|
-| `--addr` | Listen address. Beats `RELAYMQ_ADDR`. |
-| `RELAYMQ_ADDR` | Listen address. Beats the default. |
-| default | `:7070` |
+| Flag | Environment | Default | |
+|---|---|---|---|
+| `--addr` | `RELAYMQ_ADDR` | `:7070` | Listen address. |
+| `--data-dir` | `RELAYMQ_DATA_DIR` | `relaymq-data` | Where queues are persisted. `memory` keeps everything in RAM and loses it on exit. |
 
-`SIGINT` or `SIGTERM` drains in-flight HTTP requests, then stops the queues.
+The flag beats the environment, which beats the default.
+
+`SIGINT` or `SIGTERM` drains in-flight HTTP requests, then stops the queues,
+compacting each queue's log into a snapshot so the next start is quick.
+
+On startup every queue is rebuilt from the data dir before the broker listens.
+If the end of a log was cut off mid-write by a crash, that partial record is
+dropped and a warning is logged. It was never confirmed, so nothing is lost. If
+a log is damaged anywhere else, the broker refuses to start, names the queue,
+and leaves the files untouched. Only one broker can use a data dir at a time.
 
 ## Development
 
@@ -250,7 +266,8 @@ Layout:
 |---|---|
 | `cmd/relaymq` | CLI and server wiring. |
 | `internal/queue` | The message state machine. Pure, single-threaded, no I/O. |
-| `internal/broker` | One goroutine owns each queue; commands arrive over channels. |
+| `internal/broker` | One goroutine owns each queue; commands arrive over channels and are confirmed in fsync'd batches. |
+| `internal/wal` | The write-ahead log: framing, crash recovery, compaction. |
 | `internal/httpapi` | The JSON API. |
 | `docs/` | Concepts, architecture, decisions, roadmap. |
 | `journal/` | Design decisions, execution log and learnings. Read it before changing anything. |

@@ -111,7 +111,12 @@ req GET "/v1/queues/$QUEUE/dead?include_bodies=true"
 
 step "Requeue it with a fresh attempt count"
 req POST "/v1/queues/$QUEUE/dead/$SECOND/requeue"
-req POST "/v1/queues/$QUEUE/receive?consumer=worker-3&wait=5s"
+REVIVED=$(req POST "/v1/queues/$QUEUE/receive?consumer=worker-3&wait=5s" | json id)
+
+step "This time the work succeeds, and worker-3 acks the revived message"
+note "Acking it here also keeps the next demo honest: an unacked lease would"
+note "lapse too, and race the abandoned message for the next consumer."
+req POST "/v1/queues/$QUEUE/messages/$REVIVED/ack" '{"consumer":"worker-3"}'
 
 # --- 4. a lease that expires instead of being acked ------------------------
 

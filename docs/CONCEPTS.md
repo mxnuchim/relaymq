@@ -20,6 +20,7 @@ where), [DECISIONS.md](DECISIONS.md) (every choice and its trade-off),
 7. [Long polling](#7-long-polling)
 8. [Why there are API endpoints at all](#8-why-there-are-api-endpoints-at-all)
 9. [The binary, and running it for real](#9-the-binary-and-running-it-for-real)
+10. [Surviving a crash: the write-ahead log](#10-surviving-a-crash-the-write-ahead-log)
 
 ---
 
@@ -701,7 +702,8 @@ Description=RelayMQ
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/relaymq --addr=:7070
+ExecStart=/usr/local/bin/relaymq --addr=:7070 --data-dir=/var/lib/relaymq
+StateDirectory=relaymq
 Restart=always
 User=relaymq
 
@@ -721,13 +723,105 @@ That gives you: starts on boot, restarts on crash, logs to `journalctl`, and a
 ```dockerfile
 FROM scratch
 COPY relaymq-linux /relaymq
-ENTRYPOINT ["/relaymq"]
+ENTRYPOINT ["/relaymq", "--data-dir=/data"]
+```
+
+```bash
+docker run -v relaymq-data:/data -p 7070:7070 relaymq
 ```
 
 `FROM scratch` means *an empty image* — no OS, no shell, nothing. The static
-binary doesn't need any. Final image ~8MB.
+binary doesn't need any. Final image ~8MB. The `-v` is not optional. A
+container's own filesystem disappears with the container, so without a volume
+every redeploy starts from an empty broker, which is in-memory with extra steps.
 
-> **One warning that matters right now.** Every one of those options restarts the
-> process on crash or deploy, and a restart currently **loses every message in
-> memory**. Until durability lands, this runs on your laptop for development, not
-> in front of real traffic. See [ROADMAP.md](ROADMAP.md).
+> **The one rule for deploying it:** the data dir must outlive the process.
+> `StateDirectory=` in systemd and a named volume in Docker both do that. Two
+> brokers must never share one, and the broker refuses to start if another one
+> holds it. See [section 10](#10-surviving-a-crash-the-write-ahead-log).
+
+---
+
+## 10. Surviving a crash: the write-ahead log
+
+A process keeps its state in RAM, and RAM is gone the instant the process dies.
+A broker whose jobs vanish on restart is not a broker, so every change has to
+be written somewhere that survives. The question is *when* to write it, and the
+answer is the whole design:
+
+> **Write it down first. Tell anyone it happened second.**
+
+That is what *write-ahead* means. If the broker answers `201 Created` and then
+loses power before the message is on disk, it told the producer something false,
+and the producer will never retry. Write first, then answer, and the worst a
+crash can do is lose a message nobody was told about. That producer saw an
+error (or no answer) and retries. At-least-once, again.
+
+### Writing is not the same as being on disk
+
+`write()` does not put bytes on the disk. It copies them into the operating
+system's page cache, which is RAM, and returns. The OS flushes them later, when
+it feels like it. A power cut before then loses them, even though `write`
+"succeeded".
+
+`fsync` is the call that waits until the bytes are on durable storage. It is
+slow: about 3ms on this Mac, where Go's `File.Sync` uses the stronger
+`F_FULLFSYNC`, which also flushes the drive's own cache. One fsync per operation
+would cap a queue at a few hundred operations a second.
+
+### Group commit: sharing the slow part
+
+The trick is that one fsync makes **everything written before it** durable, not
+just the last write. So the queue's goroutine works in batches. It takes one
+command, then every command already waiting in its channel, runs them all,
+calls fsync **once**, and only then answers all of them.
+
+While that fsync is running, new requests queue up in the channel, and they
+become the next batch. A single client waits one fsync. A hundred clients share a
+handful. In the test suite, 1,000 concurrent publishes took 35 fsyncs. Nothing is
+answered before it is on disk, and there is no timer to tune.
+
+### What is in the file
+
+Not a copy of the queue, but **the events**. Every state change already
+produces exactly one event (section 4), and those events are the complete
+history. So the log *is* the event stream, written down:
+
+```
+published  id=1  body={"to":"ada@example.com"}
+received   id=1  worker-1  lease until 12:00:30
+nacked     id=1  retry at 12:00:32
+```
+
+On startup the broker reads the events back and applies each one to an empty
+queue, and the queue arrives exactly where it was. Each event is applied as a
+*fact* — "message 1 went to delayed until 12:00:32" — rather than re-running
+`Nack`, which would roll new random jitter and land somewhere else.
+
+### Torn writes
+
+A crash can land in the middle of a write, leaving half a record at the end of
+the file. Every record carries a checksum (CRC32C), so the broker can tell. Half
+a record at the very end is a *torn write*. It was never fsynced, so it was
+never confirmed, so it is cut off and the broker carries on (and logs that it
+did). A bad record **with good records after it** is different: that data was
+confirmed, and something damaged it later. The broker refuses to start rather
+than quietly lose work it promised to keep.
+
+### Keeping the file from growing forever
+
+Replaying a year of events on every start would be slow. Every so often (at
+64 MiB, and on every clean shutdown) the queue writes a **snapshot** of its
+current state and starts a fresh, empty log. Startup then reads the snapshot
+and the few events after it. The snapshot is written to a temporary file and
+then *renamed* into place. A rename is atomic: after a crash there is either
+the old file or the new one, never half of one.
+
+### When the disk itself fails
+
+If an fsync returns an error, nobody knows which bytes made it. Worse, on some
+systems the OS forgets the error after reporting it once, so a retry can
+"succeed" without the data ever arriving (PostgreSQL learned this the hard way
+in 2018). The only honest response is to stop. That queue refuses everything
+(`503 storage_unavailable`) until the broker is restarted and re-reads what is
+really on disk.

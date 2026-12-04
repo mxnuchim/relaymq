@@ -19,12 +19,22 @@ import (
 
 	"github.com/mxnuchim/relaymq/internal/broker"
 	"github.com/mxnuchim/relaymq/internal/httpapi"
+	"github.com/mxnuchim/relaymq/internal/wal"
 )
 
 const version = "0.0.1-dev"
 
 // DefaultAddr is where the broker listens unless told otherwise.
 const DefaultAddr = ":7070"
+
+// DefaultDataDir is where queues are persisted unless told otherwise:
+// relative, so it lands beside wherever the broker was started, the same way
+// a project's own files do. Durable by default because a broker that loses
+// jobs on restart is not a broker (decided with Manuchim, 2026-12-04).
+const DefaultDataDir = "relaymq-data"
+
+// InMemory is the --data-dir value that turns persistence off.
+const InMemory = "memory"
 
 // shutdownGrace is how long in-flight requests get to finish before the
 // server is closed. Long-polls are capped below the grace period by
@@ -46,7 +56,9 @@ Usage:
   relaymq version   print the version and exit
 
 Flags:
-  --addr string   address to listen on (default %q, env RELAYMQ_ADDR)
+  --addr string       address to listen on (default %q, env RELAYMQ_ADDR)
+  --data-dir string   where queues are persisted (default %q, env RELAYMQ_DATA_DIR);
+                      %q keeps everything in memory and loses it on exit
 `
 
 func main() {
@@ -74,17 +86,43 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return exitOK
 	}
 
-	addr, err := resolveAddr(args, getenv, stderr)
+	cfg, err := resolveConfig(args, getenv, stderr)
 	if err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "relaymq: %v\n", err)
 		}
 		return exitUsage
 	}
+	addr := cfg.addr
 
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	b := broker.New(ctx, broker.Options{})
+	// Recover before listening: a data dir that cannot be read must stop the
+	// broker before it accepts a single request, not fail the first one.
+	b, err := broker.Open(ctx, broker.Options{DataDir: cfg.dataDir, Logger: log})
+	if err != nil {
+		fmt.Fprintf(stderr, "relaymq: %v\n", err)
+		switch {
+		case errors.Is(err, wal.ErrCorrupt):
+			fmt.Fprintln(stderr, "relaymq: the damaged files were left exactly as found. To start without that queue,\n"+
+				"relaymq: move its directory out of the data dir (keep it: it is the only copy of those messages).")
+		case errors.Is(err, broker.ErrDataDirInUse):
+			fmt.Fprintln(stderr, "relaymq: stop the other broker, or give this one its own --data-dir.")
+		}
+		return exitError
+	}
+	if cfg.dataDir == "" {
+		log.Warn("relaymq running in memory: every message is lost when it stops")
+	}
+	for _, r := range b.Recovered() {
+		log.Info("recovered queue", "queue", r.Name,
+			"ready", r.Stats.Ready, "leased", r.Stats.Leased, "delayed", r.Stats.Delayed, "dead", r.Stats.Dead)
+		if r.TruncatedBytes > 0 {
+			log.Warn("dropped a torn record at the end of the log; it was never confirmed, so nothing was lost",
+				"queue", r.Name, "bytes", r.TruncatedBytes)
+		}
+	}
+
 	api := httpapi.New(b, log)
 
 	srv := &http.Server{
@@ -99,7 +137,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 
 	serveErr := make(chan error, 1)
 	go func() {
-		log.Info("relaymq listening", "addr", addr, "version", version)
+		log.Info("relaymq listening", "addr", addr, "version", version, "data_dir", dataDirLabel(cfg.dataDir))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 			return
@@ -144,26 +182,54 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	return exitOK
 }
 
-// resolveAddr works out where to listen.
+// config is the broker's resolved command-line configuration.
+type config struct {
+	addr string
+
+	// dataDir is the directory to persist to, or "" for in-memory.
+	dataDir string
+}
+
+// resolveConfig works out where to listen and where to persist.
 //
-// Precedence: flag beats environment beats default. The flag's own default is
-// the env value, so an unset flag falls through to it automatically.
-func resolveAddr(args []string, getenv func(string) string, stderr io.Writer) (string, error) {
+// Precedence, for each setting: flag beats environment beats default. The
+// flag's own default is the env value, so an unset flag falls through to it
+// automatically.
+func resolveConfig(args []string, getenv func(string) string, stderr io.Writer) (config, error) {
 	fs := flag.NewFlagSet("relaymq", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), usage, DefaultAddr)
+		fmt.Fprintf(fs.Output(), usage, DefaultAddr, DefaultDataDir, InMemory)
 	}
 
 	addr := fs.String("addr", envOr(getenv, "RELAYMQ_ADDR", DefaultAddr), "address to listen on")
+	dataDir := fs.String("data-dir", envOr(getenv, "RELAYMQ_DATA_DIR", DefaultDataDir), "where queues are persisted")
 	if err := fs.Parse(args); err != nil {
-		return "", err
+		return config{}, err
 	}
 	if fs.NArg() > 0 {
 		fs.Usage()
-		return "", fmt.Errorf("unknown command %q", fs.Arg(0))
+		return config{}, fmt.Errorf("unknown command %q", fs.Arg(0))
 	}
-	return *addr, nil
+
+	cfg := config{addr: *addr, dataDir: *dataDir}
+	switch cfg.dataDir {
+	case InMemory:
+		cfg.dataDir = ""
+	case "":
+		// An explicitly empty --data-dir is ambiguous — did they mean the
+		// default, or off? Refuse rather than guess.
+		fs.Usage()
+		return config{}, fmt.Errorf("--data-dir must not be empty; use %q to run without persistence", InMemory)
+	}
+	return cfg, nil
+}
+
+func dataDirLabel(dir string) string {
+	if dir == "" {
+		return InMemory
+	}
+	return dir
 }
 
 func envOr(getenv func(string) string, key, fallback string) string {

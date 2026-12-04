@@ -392,6 +392,8 @@ func (q *Queue) PublishWith(body []byte, opts PublishOptions) (MessageID, bool) 
 	event := Event{
 		Type:      EventPublished,
 		MessageID: id,
+		Body:      string(body),
+		DedupeKey: opts.DedupeKey,
 		At:        now,
 	}
 
@@ -442,7 +444,9 @@ func (q *Queue) Receive(consumerID string) (Delivery, bool) {
 		MessageID:  id,
 		ConsumerID: consumerID,
 		Attempt:    m.attempts,
-		At:         now,
+
+		LeaseDeadline: m.leaseUntil,
+		At:            now,
 	})
 
 	return Delivery{
@@ -707,7 +711,9 @@ func (q *Queue) Extend(id MessageID, consumerID string) (time.Time, error) {
 		MessageID:  id,
 		ConsumerID: consumerID,
 		Attempt:    m.attempts,
-		At:         now,
+
+		LeaseDeadline: m.leaseUntil,
+		At:            now,
 	})
 	return m.leaseUntil, nil
 }

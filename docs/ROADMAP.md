@@ -10,7 +10,9 @@ reading the code first.
 
 Working and tested: the message state machine, actor-based concurrency, the JSON
 HTTP API, long polling, exponential backoff with jitter, lease extension,
-dead-lettering with cause, publish deduplication, retention, graceful shutdown.
+dead-lettering with cause, publish deduplication, retention, graceful shutdown,
+and **durability**: a per-queue write-ahead log with group commit, replay on
+startup, compaction and crash recovery.
 
 Everything runs under `go test -race ./...` with zero third-party dependencies.
 
@@ -22,9 +24,9 @@ go test -race ./... # must pass
 
 ### What is deliberately not there
 
-- **Persistence.** Everything is in memory. A restart loses every message. This
-  is step 1 below and it is the only gap that stops RelayMQ being usable for its
-  stated purpose.
+- **A history archive.** The write-ahead log is compacted into a snapshot of
+  *live* state, so a pruned acked message is gone from disk as well as from RAM.
+  The log is for recovery, not for "what happened to message 7 last week".
 - **The UI.** `journal/INTERFACE.md` holds the design decisions; nothing is
   built.
 - **An SDK.** The HTTP API is the only client surface.
@@ -32,40 +34,40 @@ go test -race ./... # must pass
 
 ---
 
-## 1. Durability — a write-ahead log
-
-**Why first:** a broker that loses jobs isn't a broker. It is also the change
-most likely to disturb the state machine's internals, so doing it before the UI
-and the SDK means those get built against the final shape instead of being
-rewritten.
-
-**Why it is cheap here:** every state transition already emits exactly one event,
-and the events already *are* the complete history. The log is the event stream
-written to disk.
+## 1. Durability — a write-ahead log · *done 2026-12-04*
 
 ![Append each event and fsync before confirming; replay the log on startup to rebuild the queue](diagrams/write-ahead-log.svg)
 
 **A write-ahead log (WAL)** means: before you tell anyone a change happened,
 write it down somewhere that survives a crash. On restart, read what you wrote
-and redo it. The order is the whole point — confirm only after the bytes are
+and redo it. The order is the whole point. Confirm only after the bytes are
 durable, or `201 Created` is a lie your system can tell without knowing it.
 
-Sketch:
+What was built (details in [ARCHITECTURE.md](ARCHITECTURE.md#durability--internalwal),
+reasons and costs in [DECISIONS.md](DECISIONS.md#durability)):
 
-- A new `EventSink` implementation that appends each event to an append-only file
-  and `fsync`s. It plugs into the seam that already exists.
-- The body is not in the event today. Either widen the published event to carry
-  it, or write a separate record — decide early, it shapes the file format.
-- Replay on startup: apply events in order to rebuild `messages`, `ready`,
-  `delayed` and `dedupe`.
-- Compaction, so the log doesn't grow forever: periodically write a snapshot of
-  live state and truncate everything older.
-- Retention gets simpler the moment this lands: RAM holds what is live, the log
-  holds the history.
+- Durable by default at `./relaymq-data`; `--data-dir=memory` opts out.
+- One log per queue, owned by the queue's actor. The events are the records:
+  `published` now carries the body and dedupe key, `received` and
+  `lease_extended` the lease deadline. Config changes are their own record.
+- **Group commit**: nothing is confirmed before its fsync, but every command
+  waiting in the channel shares one fsync.
+- Replay applies each event as a fact (`queue.Apply`), so it is deterministic.
+- A torn final record is truncated and reported. Damage anywhere else refuses to
+  start and leaves the files alone.
+- Compaction by generation files, at 64 MiB and on every clean shutdown.
+- A failed fsync takes that queue out of service (`503 storage_unavailable`)
+  until restart. The data dir is `flock`ed against a second broker.
 
-Open questions to settle first: fsync per event or batched (durability vs
-throughput); one log per broker or one per queue; what happens on a corrupt tail
-(truncate and carry on, or refuse to start).
+Left for later, deliberately:
+
+- **An fsync-interval knob** for people who would trade the last few
+  milliseconds for throughput. Nobody has asked; group commit already batches.
+- **The data dir lock on Windows** is a no-op today.
+- **Retention changes and replay.** Pruning is not logged, so an acked message
+  pruned under a short retention that was later lengthened reappears after a
+  restart until it ages out again. Harmless, documented, and fixable by logging
+  a "retired" record if it ever matters.
 
 ---
 
@@ -91,6 +93,19 @@ Sketch:
   as carefully as the rest of the API.
 - Replay-from-cursor is worth considering now even if it ships later, because it
   affects the shape.
+
+Things the durability milestone surfaced that this step must decide:
+
+- **Events do not say which queue they came from.** `Options.Events` is one sink
+  for every queue, and `Event` has no queue name. Either wrap the sink per actor
+  (the way the wal tee already is) or add the field. Adding a string field keeps
+  `Event` comparable.
+- **Published events now carry the body.** That is what the log needs, but a
+  live stream of every payload is a lot to send to a browser. Probably follow the
+  dead-letter listing and leave bodies out unless asked.
+- **There is no global event sequence.** Each queue's log is ordered on its own.
+  A resumable cursor would need a per-queue sequence number in the event, and
+  the wal would be the natural place to replay from.
 
 ---
 

@@ -11,17 +11,32 @@ package broker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/mxnuchim/relaymq/internal/queue"
+	"github.com/mxnuchim/relaymq/internal/wal"
 )
 
 // ErrShutdown is returned by every operation once the owning goroutine has
 // stopped. It is a distinct sentinel so callers (and the HTTP layer in M2) can
 // tell "the broker is going away" apart from "your request was invalid".
 var ErrShutdown = errors.New("relaymq: broker is shut down")
+
+// ErrStorage means the write-ahead log could not make a change durable. The
+// operation that hit it may have changed the queue in memory, but it was not
+// confirmed — and from then on the queue refuses everything, reads included,
+// because memory and disk no longer agree. Restarting the broker replays
+// what is really on disk.
+var ErrStorage = errors.New("relaymq: storage failure; restart the broker to recover from the write-ahead log")
+
+// maxBatch is how many commands one fsync may cover. It matches the command
+// channel's buffer, so a full channel drains in one batch.
+const maxBatch = 64
 
 // DefaultSweepInterval is how often the actor reclaims expired leases.
 const DefaultSweepInterval = time.Second
@@ -41,15 +56,40 @@ type command struct {
 	// does not mean touching the loop.
 	run func(*queue.Queue)
 
-	// done is closed by the actor once run has returned.
+	// done is closed by the actor once run has returned AND the log covering
+	// it is durable. Never before: closing it is the confirmation.
 	done chan struct{}
+
+	// err is set before done is closed when the command could not be made
+	// durable. It wraps ErrStorage.
+	err error
 }
 
 // actor owns one queue and serialises all access to it.
 type actor struct {
 	name     string
 	config   QueueConfig
-	commands chan command
+	commands chan *command
+
+	// The fields below belong to the actor goroutine alone, like the queue.
+
+	// log is the queue's write-ahead log, or nil for an in-memory broker.
+	log *wal.Log
+
+	// persisted is the encoded config the log last recorded. Compaction
+	// writes it into the snapshot. It is kept here rather than read from
+	// config above, because config is written by CreateQueue on another
+	// goroutine.
+	persisted json.RawMessage
+
+	// compactAt is the wal size that triggers a compaction.
+	compactAt int64
+
+	// broken is the first storage failure. Once set, every command is
+	// refused without running.
+	broken error
+
+	logger *slog.Logger
 
 	// closed is closed when the actor goroutine has stopped. Operations select
 	// on it so that a caller never blocks forever on a dead actor.
@@ -118,18 +158,39 @@ func (s readinessSink) Emit(e queue.Event) {
 	}
 }
 
+// actorSetup is everything newActor needs beyond the queue's identity.
+type actorSetup struct {
+	sweep  time.Duration
+	events queue.EventSink
+
+	// log is nil for an in-memory queue.
+	log       *wal.Log
+	compactAt int64
+	logger    *slog.Logger
+}
+
 // newActor starts the owning goroutine for one queue.
 //
+// build makes the queue, given the sink it must emit into, and returns the
+// encoded config the log last recorded for it. It is a callback because the
+// sink has to exist before the queue does (the queue keeps it in its
+// config), and for a recovered queue building it means replaying the log —
+// which has to finish before the goroutine starts taking commands.
+//
 // The returned actor stops when ctx is cancelled, at which point its goroutine
-// returns and `closed` is closed. The sweep ticker lives on the same goroutine
-// as the queue, so lease expiry needs no extra synchronisation: it is just
-// another thing the owner does between commands.
-func newActor(ctx context.Context, name string, cfg queue.Config, sweep time.Duration, events queue.EventSink) *actor {
-	if sweep <= 0 {
-		sweep = DefaultSweepInterval
+// compacts and closes the log, returns, and `closed` is closed. The sweep
+// ticker lives on the same goroutine as the queue, so lease expiry needs no
+// extra synchronisation: it is just another thing the owner does between
+// commands.
+func newActor(ctx context.Context, name string, setup actorSetup, build func(queue.EventSink) (*queue.Queue, json.RawMessage, error)) (*actor, error) {
+	if setup.sweep <= 0 {
+		setup.sweep = DefaultSweepInterval
 	}
-	if events == nil {
-		events = discardSink{}
+	if setup.events == nil {
+		setup.events = discardSink{}
+	}
+	if setup.logger == nil {
+		setup.logger = slog.New(slog.DiscardHandler)
 	}
 
 	a := &actor{
@@ -137,40 +198,156 @@ func newActor(ctx context.Context, name string, cfg queue.Config, sweep time.Dur
 		// A small buffer lets short bursts of callers hand off without
 		// blocking. It is not a work queue: back-pressure is intended once it
 		// fills, because the actor is the only thing that can do the work.
-		commands: make(chan command, 64),
-		closed:   make(chan struct{}),
-		ready:    make(chan struct{}),
+		commands:  make(chan *command, maxBatch),
+		closed:    make(chan struct{}),
+		ready:     make(chan struct{}),
+		log:       setup.log,
+		compactAt: setup.compactAt,
+		logger:    setup.logger,
 	}
 
-	cfg.Events = readinessSink{inner: events, signal: a.signalReady}
-	q := queue.New(cfg)
+	// The log sees each event before anything else does, so nothing can
+	// react to a change that the log has not at least buffered.
+	var sink queue.EventSink = setup.events
+	if a.log != nil {
+		sink = teeSink{a.log, setup.events}
+	}
+	q, persisted, err := build(readinessSink{inner: sink, signal: a.signalReady})
+	if err != nil {
+		return nil, err
+	}
+	a.persisted = persisted
 
-	go func() {
-		// Closing `closed` on the way out is what unblocks any caller that is
-		// waiting, and what makes later sends fail fast instead of hanging.
-		defer close(a.closed)
+	go a.loop(ctx, q, setup.sweep)
+	return a, nil
+}
 
-		ticker := time.NewTicker(sweep)
-		defer ticker.Stop()
+// loop is the actor goroutine.
+//
+// Group commit: it runs one command, then every command already waiting in
+// the channel (up to maxBatch), then makes the whole batch durable with ONE
+// fsync, and only then confirms each of them. While that fsync is in flight,
+// new commands pile up in the channel and become the next batch. A lone
+// caller therefore waits one fsync, and a hundred concurrent callers share a
+// handful instead of queueing behind a hundred. No confirmed change is ever
+// lost, and there is no timer to tune (LEARNINGS 2026-12-04).
+func (a *actor) loop(ctx context.Context, q *queue.Queue, sweep time.Duration) {
+	// Closing `closed` on the way out is what unblocks any caller that is
+	// waiting, and what makes later sends fail fast instead of hanging.
+	defer close(a.closed)
+	defer a.stop(q)
 
-		for {
-			select {
-			case <-ctx.Done():
-				return
+	ticker := time.NewTicker(sweep)
+	defer ticker.Stop()
 
-			case cmd := <-a.commands:
-				cmd.run(q)
-				close(cmd.done)
+	// Commands are pointers: err is written here and read by the caller,
+	// which a copy sent through the channel would silently lose.
+	batch := make([]*command, 0, maxBatch)
+	for {
+		select {
+		case <-ctx.Done():
+			return
 
-			case <-ticker.C:
-				// One pass does all the time-driven work: promote delayed
-				// messages, reclaim expired leases, forget stale dedupe keys.
-				q.Sweep()
+		case cmd := <-a.commands:
+			batch = append(batch[:0], cmd)
+		drain:
+			for len(batch) < maxBatch {
+				select {
+				case next := <-a.commands:
+					batch = append(batch, next)
+				default:
+					break drain
+				}
 			}
-		}
-	}()
+			for i := range batch {
+				if a.broken == nil {
+					batch[i].run(q)
+				}
+			}
+			err := a.commit(q)
+			for i := range batch {
+				batch[i].err = err
+				close(batch[i].done)
+			}
 
-	return a
+		case <-ticker.C:
+			if a.broken != nil {
+				continue
+			}
+			// One pass does all the time-driven work: promote delayed
+			// messages, reclaim expired leases, forget stale dedupe keys.
+			// Nobody waits on it, but its events still go through the same
+			// commit so they are durable before the next batch confirms
+			// anything that depends on them.
+			q.Sweep()
+			_ = a.commit(q)
+		}
+	}
+}
+
+// commit makes everything run since the last commit durable, and compacts the
+// log once it has grown past its threshold. It returns nil or an error
+// wrapping ErrStorage; after the first failure it keeps returning that.
+func (a *actor) commit(q *queue.Queue) error {
+	if a.broken != nil {
+		return a.broken
+	}
+	if a.log == nil {
+		return nil
+	}
+	if err := a.log.Sync(); err != nil {
+		return a.fail(err)
+	}
+	if a.compactAt > 0 && a.log.Size() > a.compactAt {
+		// Compaction runs here, on the actor, which is what makes it
+		// consistent for free: no event can be appended while the snapshot
+		// is taken. The cost is that the queue pauses for the length of one
+		// snapshot write — the same trade as the dead-letter listing.
+		if err := a.log.Compact(a.persisted, q.Snapshot()); err != nil {
+			return a.fail(err)
+		}
+	}
+	return nil
+}
+
+func (a *actor) fail(err error) error {
+	a.broken = fmt.Errorf("%w (queue %q: %v)", ErrStorage, a.name, err)
+	a.logger.Error("write-ahead log failed; queue is refusing all operations until restart", "queue", a.name, "err", err)
+	return a.broken
+}
+
+// recordConfig appends a config record and remembers it for the next
+// snapshot. It must run on the actor goroutine, inside a command, so the
+// commit that follows makes it durable before the caller is told.
+func (a *actor) recordConfig(raw json.RawMessage) {
+	a.persisted = raw
+	if a.log != nil {
+		a.log.AppendConfig(raw)
+	}
+}
+
+// stop compacts and closes the log on a clean shutdown, so the next start
+// reads one snapshot instead of replaying the whole history.
+func (a *actor) stop(q *queue.Queue) {
+	if a.log == nil {
+		return
+	}
+	if a.broken == nil {
+		if err := a.log.Compact(a.persisted, q.Snapshot()); err != nil {
+			a.logger.Error("compaction on shutdown failed; the log is intact and will be replayed", "queue", a.name, "err", err)
+		}
+	}
+	if err := a.log.Close(); err != nil && a.broken == nil {
+		a.logger.Error("closing the write-ahead log failed", "queue", a.name, "err", err)
+	}
+}
+
+// teeSink sends every event to two sinks, the log first.
+type teeSink struct{ first, second queue.EventSink }
+
+func (t teeSink) Emit(e queue.Event) {
+	t.first.Emit(e)
+	t.second.Emit(e)
 }
 
 // do runs fn on the actor goroutine and waits for it to finish.
@@ -179,7 +356,7 @@ func newActor(ctx context.Context, name string, cfg queue.Config, sweep time.Dur
 // blocking if the actor is gone, and respects ctx so a caller with a deadline
 // (an HTTP request, say) can stop waiting.
 func (a *actor) do(ctx context.Context, fn func(*queue.Queue)) error {
-	cmd := command{run: fn, done: make(chan struct{})}
+	cmd := &command{run: fn, done: make(chan struct{})}
 
 	// Offer the command. A closed actor must lose this race deterministically,
 	// so `closed` is checked first: without that, select would pick randomly
@@ -204,7 +381,7 @@ func (a *actor) do(ctx context.Context, fn func(*queue.Queue)) error {
 	// caller.
 	select {
 	case <-cmd.done:
-		return nil
+		return cmd.err
 	case <-a.closed:
 		return ErrShutdown
 	case <-ctx.Done():
