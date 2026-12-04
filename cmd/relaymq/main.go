@@ -14,11 +14,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/mxnuchim/relaymq/internal/broker"
 	"github.com/mxnuchim/relaymq/internal/httpapi"
+	"github.com/mxnuchim/relaymq/internal/ui"
 	"github.com/mxnuchim/relaymq/internal/wal"
 )
 
@@ -127,7 +129,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 
 	srv := &http.Server{
 		Addr:    addr,
-		Handler: api.Handler(),
+		Handler: routes(api.Handler(), ui.Handler()),
 
 		// ReadHeaderTimeout guards against a client that opens a connection
 		// and never finishes its request. There is deliberately no
@@ -184,6 +186,24 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	}
 	log.Info("relaymq stopped")
 	return exitOK
+}
+
+// routes puts the API and the UI on one origin, which is what makes the UI
+// need no CORS and no configuration.
+//
+// The API owns /v1/ and /healthz outright, including their 404s and 405s, so
+// a mistyped API path is answered by the API and never by the app's HTML.
+// Everything else is the UI. This is a prefix check rather than one shared
+// ServeMux because Go's patterns "GET /" and "/v1/" conflict, and routing
+// "/v1/" any other way would change the API's existing 405 answers.
+func routes(api, app http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1" || strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/healthz" {
+			api.ServeHTTP(w, r)
+			return
+		}
+		app.ServeHTTP(w, r)
+	})
 }
 
 // config is the broker's resolved command-line configuration.

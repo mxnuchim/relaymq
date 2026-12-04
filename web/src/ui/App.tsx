@@ -1,0 +1,126 @@
+import { useEffect, useState } from "react";
+import { MotionProvider } from "./motion";
+import { Toaster, toast } from "./primitives/toast";
+import { ConnectionPill } from "./views/ConnectionPill";
+import { Rail } from "./views/Rail";
+import { href, useRoute } from "./router";
+import { store, useNow, useStore } from "./live";
+import { eventRate } from "../data/selectors";
+import { Connecting, NoQueues, Unreachable } from "./views/States";
+import { Overview } from "./views/Overview";
+import { Icon } from "./primitives/Icon";
+import { Button } from "./primitives/Button";
+import { NumberTicker } from "./primitives/NumberTicker";
+import { setAnnouncer } from "./primitives/announce";
+import s from "./App.module.css";
+
+function Brand() {
+  return (
+    <a href="#/" className={s.brand} aria-label="RelayMQ overview">
+      <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#1A1A1A" />
+        <circle cx="10" cy="16" r="3.5" fill="#D4D4D4" />
+        <circle cx="22" cy="16" r="3.5" fill="#FF6A00" />
+        <path d="M13.5 16h5" stroke="#8A8A8A" strokeWidth="2" strokeLinecap="round" />
+      </svg>
+      <span>RelayMQ</span>
+    </a>
+  );
+}
+
+function Rate() {
+  const now = useNow(1000);
+  const rate = useStore((st) => Math.round(eventRate(st, now)));
+  return (
+    <span className={s.rate} title="Events per second, all queues, last 3 seconds">
+      <NumberTicker value={rate} />
+      <span>events/s</span>
+    </span>
+  );
+}
+
+function Crumbs() {
+  const route = useRoute();
+  return (
+    <nav aria-label="Breadcrumb" className={s.crumbs}>
+      <a href="#/">Overview</a>
+      {route.name === "queue" && (
+        <>
+          <Icon name="chevronRight" size={12} />
+          <a href={href({ name: "queue", queue: route.queue, tab: "messages" })} className={s.crumbCurrent} aria-current="page">
+            {route.queue}
+          </a>
+        </>
+      )}
+    </nav>
+  );
+}
+
+/** Watches for a broker restart and says so once, when the stream is live again. */
+function useRestartNotice() {
+  useEffect(() => {
+    let seen = store.getState().conn.restartedAt;
+    return store.subscribe(() => {
+      const c = store.getState().conn;
+      if (c.restartedAt !== seen && c.phase === "live") {
+        seen = c.restartedAt;
+        toast({ tone: "activity", icon: "refresh", title: "Broker restarted", body: "It came back with its queues intact. Every count was re-read; nothing on screen is stale." }, 7000);
+      }
+    });
+  }, []);
+}
+
+function Main({ onSimulate }: { onSimulate: () => void }) {
+  const route = useRoute();
+  const phase = useStore((st) => st.conn.phase);
+  const everLive = useStore((st) => st.conn.liveSince !== undefined);
+  const attempt = useStore((st) => st.conn.attempt);
+  const queueCount = useStore((st) => st.queues.size);
+
+  if (!everLive) {
+    if (phase === "reconnecting" || attempt > 0) return <Unreachable />;
+    return <Connecting />;
+  }
+  if (queueCount === 0 && route.name === "overview") return <NoQueues onSimulate={onSimulate} />;
+  return <Overview />;
+}
+
+export function App() {
+  const [, setSimOpen] = useState(false);
+  const [announcement, setAnnouncement] = useState("");
+  useRestartNotice();
+  useEffect(() => {
+    setAnnouncer(setAnnouncement);
+    return () => setAnnouncer(null);
+  }, []);
+
+  return (
+    <MotionProvider>
+      <a href="#main" className="skip-link">
+        Skip to content
+      </a>
+      <div className={s.app}>
+        <header className={s.top}>
+          <Brand />
+          <Crumbs />
+          <span className={s.spacer} />
+          <Rate />
+          <Button variant="primary" size="sm" onClick={() => setSimOpen(true)}>
+            <Icon name="flask" size={14} /> Simulate
+          </Button>
+          <ConnectionPill />
+        </header>
+        <aside className={s.rail}>
+          <Rail />
+        </aside>
+        <main id="main" className={s.main} tabIndex={-1}>
+          <Main onSimulate={() => setSimOpen(true)} />
+        </main>
+      </div>
+      <div aria-live="polite" aria-atomic="true" className="sr-only">
+        {announcement}
+      </div>
+      <Toaster />
+    </MotionProvider>
+  );
+}

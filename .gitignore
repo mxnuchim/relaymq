@@ -9,3 +9,9 @@ relaymq-data/
 *.test
 coverage.out
 coverage.html
+
+# UI (web/). The built bundle in internal/ui/dist IS committed.
+web/node_modules/
+web/test-results/
+web/playwright-report/
+web/.stale-check/

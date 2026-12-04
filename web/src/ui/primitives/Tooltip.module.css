@@ -1,0 +1,53 @@
+.wrap {
+  position: relative;
+  display: inline-flex;
+}
+.tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  z-index: var(--z-overlay);
+  width: max-content;
+  max-width: 280px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity var(--dur-micro) var(--ease-exit),
+    transform var(--dur-micro) var(--ease-exit);
+}
+.below .tip {
+  bottom: auto;
+  top: calc(100% + 8px);
+  transform: translate(-50%, -4px);
+}
+.end .tip {
+  left: auto;
+  right: 0;
+  transform: translate(0, 4px);
+}
+.wrap:hover > .tip,
+.wrap:focus-within > .tip {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  transition-timing-function: var(--ease-enter);
+  /* A short delay on hover so passing the mouse over does not flash tips. */
+  transition-delay: 350ms;
+}
+.end.wrap:hover > .tip,
+.end.wrap:focus-within > .tip {
+  transform: translate(0, 0);
+}
+.wrap:focus-within > .tip {
+  transition-delay: 0ms;
+}

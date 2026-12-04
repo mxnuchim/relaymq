@@ -250,3 +250,28 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** Adding `Snapshot` to the broker, I reread `QueueConfigOf`.
 **Learning:** It read `a.config` without holding `b.mu`, while a reconfigure writes it under the lock. No test happened to interleave them, so `-race` never reported it. It now reads under `b.mu.RLock`. The new `Snapshot` reads the stats and the seq in one actor command, so the two always describe the same moment.
 **Rule going forward:** Actor fields are read either inside an actor command or under the lock that guards their writes. A clean `-race` run proves only the interleavings it happened to see.
+
+## 2026-12-04 10:56 WAT — [web] EventSource throws away the comment that says why a stream ended
+**Context:** Designing the UI's stream client for m6.
+**Learning:** The broker ends every stream with a comment line naming the reason (`: dropped: …`, `: the broker is shutting down`, `: the server is shutting down`). `EventSource` silently discards comment lines and only fires `error`, so a client built on it cannot tell "you fell behind, resync now" from "the broker is restarting, wait". It also gives no control over the reconnect delay, so there is no countdown to show.
+**Rule going forward:** The UI reads `/v1/events` with `fetch` and a `ReadableStream`, through its own SSE parser (`web/src/data/sse.ts`). Its tests run every case at several chunk sizes, including a `\r\n` split across two chunks.
+
+## 2026-12-04 10:56 WAT — [web] A browser allows six connections per host, and the stream is one of them
+**Context:** Planning failure simulation, where the browser plays producers and consumers.
+**Learning:** Over HTTP/1.1, which is what the broker speaks (Go serves HTTP/2 only over TLS, and browsers do not use h2c), Chrome opens at most 6 connections to one host. The event stream holds one forever. Five simulated consumers each long-polling `receive?wait=20s` would take every other slot, and the UI's own fetches (dead letters, snapshots, resyncs) would queue behind them, so the app would freeze for no visible reason.
+**Rule going forward:** In-browser simulation never long-polls. It uses `wait=0` and a request pool capped at 3 in flight, which leaves two connections for the UI.
+
+## 2026-12-04 10:56 WAT — [go] `./...` walks into web/node_modules
+**Context:** Adding a Node project under the Go module.
+**Learning:** Go skips directories that start with `.` or `_` and those named `testdata`, but not `node_modules`. The npm package `flatted` ships a `.go` file, so `go list ./...` picked up `github.com/mxnuchim/relaymq/web/node_modules/flatted/golang/pkg/flatted`, and the gate would have vetted and tested third-party code. A nested `go.mod` is a module boundary that `./...` does not cross.
+**Rule going forward:** `web/go.mod` stays, with a comment saying why. The Makefile's gofmt check uses `git ls-files '*.go'`, so it only ever sees our own files.
+
+## 2026-12-04 10:56 WAT — [process] A cleanup `rm -rf "$tmp"` is refused by the safety check, so design it out
+**Context:** The stale-bundle check built into `mktemp -d` and removed it in a trap.
+**Learning:** The harness refuses an `rm -rf` whose target is a shell variable it cannot resolve, and it also refused a later heredoc-heavy command it could not parse (containing `$$` and backticks), even though that one deleted nothing. Neither command ran at all.
+**Rule going forward:** Do not delete in scripts when a tool can overwrite instead. The stale check builds into a fixed, gitignored `web/.stale-check/dist`, which Vite empties itself. Write files that contain Makefile `$$` or backticks with the Write tool, not a shell heredoc.
+
+## 2026-12-04 10:56 WAT — [web] requestAnimationFrame stops in a hidden tab, and an rAF-batched inbox then grows without bound
+**Context:** Batching incoming events into one React render per frame.
+**Learning:** Browsers pause rAF entirely in background tabs, but the stream keeps delivering. With rAF as the only flush trigger, a tab left in the background at 2,000 events/s would accumulate an unbounded inbox and then apply it all in one enormous frame when it came back.
+**Rule going forward:** The store flushes on rAF when the page is visible and on a 250ms timer when `document.hidden`. Every buffer in the data layer has a stated cap (`MAX_PENDING`, `MAX_TRACKS_PER_QUEUE`, the 10,000-event ring).

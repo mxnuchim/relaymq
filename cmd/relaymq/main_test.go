@@ -4,14 +4,20 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mxnuchim/relaymq/internal/broker"
+	"github.com/mxnuchim/relaymq/internal/httpapi"
+	"github.com/mxnuchim/relaymq/internal/ui"
 )
 
 // client is used for every request in these tests. Keep-alives are off
@@ -401,5 +407,45 @@ func TestShutdownIsPromptWithAnEventStreamOpen(t *testing.T) {
 	rest, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(rest), ": the server is shutting down") {
 		t.Errorf("the stream ended with %q, want it to say the server is shutting down", rest)
+	}
+}
+
+// The UI and the API share one origin. Each path must reach the right one: the
+// app at "/", the API everywhere under /v1 and at /healthz, and never the
+// app's HTML in answer to a mistyped API path.
+func TestRoutesSendEachPathToTheAPIOrTheUI(t *testing.T) {
+	ctx := context.Background()
+	b := broker.New(ctx, broker.Options{})
+	t.Cleanup(func() { _ = b.Shutdown(context.Background()) })
+	api := httpapi.New(b, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := routes(api.Handler(), ui.Handler())
+
+	tests := []struct {
+		name, method, path string
+		wantStatus         int
+		wantTypePrefix     string
+	}{
+		{"the app is at the root", "GET", "/", 200, "text/html"},
+		{"the queue list is still JSON", "GET", "/v1/queues", 200, "application/json"},
+		{"health is still JSON", "GET", "/healthz", 200, "application/json"},
+		{"an unknown queue is the API's JSON 404", "GET", "/v1/queues/nope", 404, "application/json"},
+		{"a mistyped API path is the API's 404", "GET", "/v1/nope", 404, "text/plain"},
+		{"a wrong method on an API route is still 405", "DELETE", "/v1/queues", 405, "text/plain"},
+		{"the bare /v1 is the API's, not the app's", "GET", "/v1", 404, "text/plain"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, nil))
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("%s %s answered %d, want %d", tt.method, tt.path, rec.Code, tt.wantStatus)
+			}
+			if got := rec.Header().Get("Content-Type"); !strings.HasPrefix(got, tt.wantTypePrefix) {
+				t.Errorf("%s %s has Content-Type %q, want %s", tt.method, tt.path, got, tt.wantTypePrefix)
+			}
+			if strings.HasPrefix(tt.path, "/v1") && strings.Contains(rec.Body.String(), "<div id=\"root\">") {
+				t.Errorf("%s %s answered with the app's HTML; API paths must never fall through to the UI", tt.method, tt.path)
+			}
+		})
 	}
 }

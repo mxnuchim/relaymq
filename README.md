@@ -118,7 +118,7 @@ first publish.
 
 | | |
 |---|---|
-| `GET /healthz` | `200 {"status":"ok"}` |
+| `GET /healthz` | `200 {"status":"ok","started_at":"2026-12-04T09:52:43.1Z"}`. `started_at` is when the broker process started; it changes exactly when the broker restarts. |
 
 ### Queues
 
@@ -317,10 +317,40 @@ and leaves the files untouched. Only one broker can use a data dir at a time.
 ## Development
 
 ```bash
-go test -race ./... && go vet ./... && gofmt -l .
+make gate      # the Go gate and the UI gate; must pass before every commit
+make go-gate   # gofmt, go vet, go test -race
 ```
 
 `-race` is not optional here: the broker's whole design is about concurrency.
+
+### Developing the UI
+
+The UI lives in `web/` (Vite, React, TypeScript). It is built into
+`internal/ui/dist`, which is **committed** and embedded in the binary, so
+building or running RelayMQ never needs Node. You need Node 20+ only to change
+the UI.
+
+```bash
+./relaymq --data-dir memory &      # a broker on :7070
+cd web && npm ci && npm run dev    # the UI on http://localhost:5173, hot-reloading
+```
+
+The dev server proxies `/v1` and `/healthz` to the broker (`RELAYMQ_URL`
+overrides `http://localhost:7070`), including the live event stream, which it
+passes through unbuffered. In production the binary serves the app and the API
+from one origin, so there is no CORS anywhere.
+
+| | |
+|---|---|
+| `make ui-gate` | Typecheck (strict), lint, unit tests, the stale-bundle check, and the initial-JS budget (150 KB gzipped). |
+| `make ui-build` | Rebuild `internal/ui/dist` from `web/`. Commit the result with the source change. |
+| `make ui-check` | Fail if the committed bundle differs from a fresh build. |
+| `make e2e` | Playwright against the real binary: it builds `./cmd/relaymq` and starts a broker per test. Run `npx playwright install chromium` once first. |
+| `make perf` | The performance budgets (fps under load, memory soak). Minutes long; not in the gate. |
+| `make load ARGS="..."` | Drive a running broker with simulated producers and consumers. |
+
+Design tokens have one source, `web/src/tokens/tokens.ts`; `tokens.css` is
+generated from it. Every visual decision is recorded in `journal/INTERFACE.md`.
 
 Layout:
 

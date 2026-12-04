@@ -1,0 +1,84 @@
+.btn {
+  --h: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: var(--h);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: var(--text-md);
+  font-weight: 500;
+  white-space: nowrap;
+  user-select: none;
+  /* Physical press: a quick dip on press, a springy return on release. */
+  transition:
+    background-color var(--dur-micro) var(--ease-standard),
+    border-color var(--dur-micro) var(--ease-standard),
+    color var(--dur-micro) var(--ease-standard),
+    transform var(--dur-small) var(--ease-enter);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.965);
+  transition-duration: 60ms;
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.sm {
+  --h: 26px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+  gap: 6px;
+}
+.icon {
+  width: var(--h);
+  padding: 0;
+}
+
+/* Orange: primary actions only (D-005). */
+.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.secondary {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text);
+}
+.secondary:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.ghost {
+  background: transparent;
+  color: var(--text-muted);
+}
+.ghost:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.danger {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--state-dead);
+}
+.danger:hover:not(:disabled) {
+  background: var(--state-dead-dim);
+  border-color: var(--state-dead);
+}
+
+.pressed {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+  color: var(--text);
+}

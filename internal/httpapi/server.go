@@ -45,6 +45,12 @@ type Server struct {
 	// heartbeat is how often an idle stream sends a comment line. Tests
 	// shorten it.
 	heartbeat time.Duration
+
+	// startedAt is when this server was created, which is when the broker
+	// process started. /healthz reports it so a client that reconnects can
+	// tell "the broker restarted" from "the network blinked": seq carries on
+	// across restarts, so it cannot say.
+	startedAt time.Time
 }
 
 // New returns an http.Handler serving the API.
@@ -52,7 +58,7 @@ func New(b *broker.Broker, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{broker: b, log: log, streamsDone: make(chan struct{}), heartbeat: DefaultHeartbeat}
+	return &Server{broker: b, log: log, streamsDone: make(chan struct{}), heartbeat: DefaultHeartbeat, startedAt: time.Now().UTC()}
 }
 
 // Handler builds the route table.
@@ -182,7 +188,10 @@ type consumerRequest struct {
 // ---------------------------------------------------------------------------
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status":     "ok",
+		"started_at": s.startedAt.Format(time.RFC3339Nano),
+	})
 }
 
 func (s *Server) handleListQueues(w http.ResponseWriter, r *http.Request) {

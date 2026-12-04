@@ -141,6 +141,26 @@ func TestHealthz(t *testing.T) {
 	if body["status"] != "ok" {
 		t.Errorf("body = %s, want status ok", raw)
 	}
+
+	// started_at says when the broker process started, in UTC, and stays the
+	// same for the life of the process: that is what lets a client detect a
+	// restart.
+	started, err := time.Parse(time.RFC3339Nano, body["started_at"])
+	if err != nil {
+		t.Fatalf("started_at = %q, want an RFC 3339 time: %v", body["started_at"], err)
+	}
+	if started.Location() != time.UTC {
+		t.Errorf("started_at = %q, want it in UTC", body["started_at"])
+	}
+	if age := time.Since(started); age < 0 || age > time.Minute {
+		t.Errorf("started_at is %v ago, want within the last minute", age)
+	}
+	_, again := do(t, srv, "GET", "/healthz", "")
+	var second map[string]string
+	decodeInto(t, again, &second)
+	if second["started_at"] != body["started_at"] {
+		t.Errorf("started_at changed between two calls to one server: %q then %q, want it fixed", body["started_at"], second["started_at"])
+	}
 }
 
 func TestMethodRoutingRejectsWrongMethod(t *testing.T) {

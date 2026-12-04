@@ -545,6 +545,79 @@ state, and an absent queue has none.
 
 ---
 
+## The UI
+
+The first three entries were recommended at the start of milestone 6 and
+confirmed by Manuchim on 2026-12-04. The rest are implementation choices, made
+while building, and recorded so they can be questioned.
+
+### Vite + React + TypeScript (strict), no Next.js · *confirmed 2026-12-04*
+The UI is a static single-page app built by Vite. It is React 19, with
+TypeScript in strict mode. Motion handles layout and shared-element
+transitions, and particles are drawn by hand on a canvas.
+**Why:** the page is one screen fed by one event stream. It needs no server
+rendering and no server-side routing. Next.js would need either a Node server,
+which breaks pillar 1, or a static export, which gives nothing Vite does not.
+**Cost:** React itself is about 60 KB gzipped of the bundle, where a
+hand-written DOM layer would be smaller but much slower to build well.
+
+### The built bundle is committed and embedded · *confirmed 2026-12-04*
+`web/` builds into `internal/ui/dist`. That directory is committed, and the
+binary embeds it with `go:embed`.
+**Why:** a plain `go build` must keep producing the whole product with no Node
+installed. Pillar 1 applies to contributors too.
+**Cost:** built files show up in diffs, and the committed copy can drift from
+the source. `make ui-check` rebuilds into a temporary directory and fails if
+the result differs from what is committed.
+
+### The UI is served at `/`; the API stays at `/v1` · *confirmed 2026-12-04*
+**Why:** opening `localhost:7070` should show the UI, with no path to remember.
+**Cost:** the root path is no longer free for anything else. Unknown `/v1/…`
+paths must still be answered by the API, never by the app; a test pins this.
+
+### The UI reads the event stream with `fetch`, not `EventSource`
+The client parses `text/event-stream` itself (`web/src/data/sse.ts`) and runs
+its own reconnect loop.
+**Why:** the broker explains why a stream ended in a comment line (`: dropped:
+…`, `: the broker is shutting down`), and `EventSource` throws comments away.
+Without them the UI cannot tell "you fell behind, resync at once" from "the
+broker is restarting, wait". Owning the loop also gives the UI a countdown to
+show and the same jittered backoff the broker uses for retries.
+**Cost:** about 80 lines of parser and a test table, instead of a built-in.
+
+### `/healthz` reports `started_at` · *PROPOSED*
+`GET /healthz` returns `{"status":"ok","started_at":"<UTC>"}`. The value is
+fixed for the life of the process.
+**Why:** `seq` carries on across restarts, so a reconnecting client cannot tell
+from it whether the broker restarted. The UI compares `started_at` across
+connections and says "broker restarted" rather than "reconnected".
+**Cost:** one field. It is additive, so existing clients are unaffected.
+
+### One origin: a prefix check routes `/v1/` and `/healthz` to the API, everything else to the UI
+**Why:** Go's patterns `GET /` and `/v1/` conflict in one `ServeMux`. Routing by
+prefix in front of the API's mux leaves every API answer exactly as it was,
+404s and 405s included, and makes it impossible for a mistyped API path to be
+answered with the app's HTML. A test pins both.
+**Cost:** an unknown `/v1/...` path still gets the mux's plain-text 404 rather
+than the JSON error envelope. It always did.
+
+### The app's HTML carries a strict Content-Security-Policy
+`connect-src 'self'`, and everything else is `'self'` or `'none'`.
+**Why:** "no network calls except to the broker" stops being a promise and
+becomes something the browser enforces. A dependency that tried to reach a CDN
+or send telemetry would be refused. A Go test fails if any source other than
+`'self'`, `'none'` or `data:` appears in the policy.
+**Cost:** no inline `<style>` or `<script>` anywhere in the app. React sets
+styles through the DOM, which the policy allows.
+
+### `web/` carries a `go.mod`
+**Why:** some npm packages ship `.go` files (`flatted` does). Without a module
+boundary, `go vet ./...` and `go test ./...` descend into `web/node_modules`
+and run on third-party code.
+**Cost:** one explanatory file that contains no Go.
+
+---
+
 ## Proposed, not yet built
 
 ### The SDK surface · *PROPOSED*

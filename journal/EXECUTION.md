@@ -283,3 +283,37 @@ Entry format:
 - docs: docs/{ARCHITECTURE,CONCEPTS,DECISIONS,ROADMAP}.md, README.md
 - journal: journal/{EXECUTION,LEARNINGS}.md
 **Next:** Step 3, the UI, built on this stream. Before building, settle the PROPOSED decisions in journal/INTERFACE.md that matter (state colours D-004, fonts). No INTERFACE.md change this milestone: no visual decision was made.
+
+## 2026-12-04 10:56 WAT — m6.1 UI foundation: embedded and served at /
+**Goal:** Milestone 6 (the UI), phase 1: decisions, the web/ scaffold, tokens and fonts, the motion system, embedding and serving, the dev proxy, the frontend gate, and an app shell with the connection indicator.
+**Steps:**
+1. Read CLAUDE.md, the journal, ROADMAP/ARCHITECTURE/DECISIONS/CONCEPTS, the README and the SSE handler. Asked Manuchim the four opening questions once; he chose the recommended option for each. Recorded them as D-011 in INTERFACE (state colours and Geist confirmed; D-003 settled) and in a new "The UI" section of DECISIONS (Vite + React + TS strict; committed bundle; served at `/`).
+2. Two findings from the code shaped the design, now in DECISIONS and LEARNINGS: `EventSource` drops the comment lines that say why a stream ended, so the client parses SSE over `fetch`; and the browser's 6-connections-per-host limit means simulated consumers must not long-poll (built in m6.6).
+3. `web/`: Vite 8, React 19.3, TypeScript 6 (strict, `noUncheckedIndexedAccess`), ESLint 10 with typescript-eslint strict and react-hooks, Vitest 5, Playwright 1.65, Motion 14 (lazy). Geist and Geist Mono are bundled from `@fontsource-variable` (normal weights only).
+4. Tokens have one source, `web/src/tokens/tokens.ts`. `scripts/gen-tokens.mjs` generates `tokens.css`, and a test fails if the committed CSS is stale. The motion system went into INTERFACE as D-012; D-013–D-016 cover the shell, state glyphs, the connection pill and the focus ring.
+5. Data layer, written now because the shell's connection pill needs it:
+   - an SSE parser and a fetch transport (`sse.ts`), with a test table run at five chunk sizes;
+   - the pure batch reducer (`reducer.ts`), the store with rAF batching (`store.ts`) and the ring buffer;
+   - the live client running the catch-up protocol (`client.ts`), and the API client.
+   Their fixture-driven tests are m6.2.
+6. Go:
+   - `internal/ui` embeds `dist/` and serves it: content types (Go has no `.woff2`), immutable caching for hashed assets, `no-cache` for the shell, a strict CSP with `connect-src 'self'`, GET and HEAD only.
+   - `cmd/relaymq` routes `/v1/` and `/healthz` to the API and everything else to the UI.
+   - `/healthz` gained `started_at` (PROPOSED in DECISIONS).
+   - `web/go.mod` keeps `./...` out of `node_modules`, which ships a `.go` file.
+7. Gate: `make gate` runs `go-gate` and `ui-gate`. `ui-gate` is typecheck, lint, vitest, `check-stale.sh` (a fresh build diffed against `internal/ui/dist`; run twice, it matched both times, so the build is deterministic), and `check-bundle` (gzipped initial JS against a 150 KB budget).
+8. Verified the dev proxy does not buffer SSE: an event published to `:7070` arrived through `:5173` 35ms later.
+9. Playwright drives the real binary: global setup builds `./cmd/relaymq`, and a fixture starts a broker per test on a free port with a scratch data dir. The smoke test loads `/`, checks the pill goes live, the empty state shows, a published queue appears in the rail, and the console shows no errors, so no CSP violations. I looked at both screenshots: Geist renders, the layout holds at 1440px, and nothing is clipped.
+**Result:**
+- `make gate` green.
+- Go: 931 tests pass (183 top-level, 748 subtests), counted from `go test -json`, up from 912; none weakened. New tests: `TestHandlerServesTheApp` (9 cases), `TestContentSecurityPolicyAllowsOnlyTheBroker`, `TestRoutesSendEachPathToTheAPIOrTheUI` (7 cases), and `started_at` assertions in `TestHealthz`.
+- Vitest: 83 tests pass.
+- Playwright: 1 test passes.
+- Initial JS is 95.4 KB gzipped, plus 3.5 KB CSS. Motion's feature bundle (33.1 KB) loads lazily.
+- Measured contrast on `#121212`: dead 4.99, delayed 6.29, inflight 6.52, acked 7.37, ready 12.64, muted 5.43. Dead text fails on surface-3 (4.23), so it is never placed there.
+**Files:**
+- Go: Makefile, cmd/relaymq/{main,main_test}.go, internal/ui/{ui,ui_test}.go, internal/ui/dist/ (built), internal/httpapi/{server,server_test}.go
+- web/: config, scripts, src/{data,tokens,ui,styles}, e2e
+- docs: README.md, docs/DECISIONS.md, .gitignore
+- journal: journal/{INTERFACE,EXECUTION,LEARNINGS}.md
+**Next:** m6.2: record real fixtures from the broker, then table-driven reducer and sync tests (gaps, duplicates, reconnect, dropped, both kinds of restart), the dev-only event inspector, and tools/loadgen.

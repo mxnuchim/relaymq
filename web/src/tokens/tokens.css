@@ -1,0 +1,78 @@
+/* GENERATED from src/tokens/tokens.ts by scripts/gen-tokens.mjs. Do not edit. */
+:root {
+  /* colour */
+  --bg: #0A0A0A;
+  --surface: #121212;
+  --surface-2: #1A1A1A;
+  --surface-3: #222222;
+  --border: #262626;
+  --border-strong: #363636;
+  --text: #F5F5F5;
+  --text-muted: #8A8A8A;
+  --accent: #FF6A00;
+  --accent-hover: #FF8533;
+  --accent-dim: rgba(255,106,0,0.14);
+  --accent-ink: #0A0A0A;
+  --state-ready: #D4D4D4;
+  --state-inflight: #FF6A00;
+  --state-acked: #3FB950;
+  --state-delayed: #7C8CFF;
+  --state-dead: #F04438;
+  --state-ready-dim: rgba(212,212,212,0.12);
+  --state-inflight-dim: rgba(255,106,0,0.14);
+  --state-acked-dim: rgba(63,185,80,0.14);
+  --state-delayed-dim: rgba(124,140,255,0.16);
+  --state-dead-dim: rgba(240,68,56,0.16);
+  --focus: #FF8533;
+  /* type */
+  --font-ui: "Geist Variable", "Geist", system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+  --text-2xl: 24px;
+  --text-3xl: 32px;
+  /* shape and space */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --radius: 8px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  /* motion (INTERFACE D-012) */
+  --dur-micro: 120ms;
+  --dur-small: 180ms;
+  --dur-medium: 240ms;
+  --dur-large: 360ms;
+  --dur-weighty: 560ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --ease-weighty: cubic-bezier(0.6, 0, 0.9, 0.4);
+  /* layers */
+  --z-base: 0;
+  --z-rail: 10;
+  --z-topbar: 20;
+  --z-drawer: 30;
+  --z-overlay: 40;
+  --z-toast: 50;
+}
+
+/* Reduced motion (INTERFACE D-012): travel and weighty motion collapse to
+   short cross-fades rather than vanishing, so state changes still read. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-large: 120ms;
+    --dur-weighty: 180ms;
+  }
+}

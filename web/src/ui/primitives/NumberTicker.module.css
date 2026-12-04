@@ -1,0 +1,33 @@
+.ticker {
+  display: inline-flex;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.digit {
+  display: inline-block;
+  height: 1em;
+  overflow: hidden;
+  /* Clip at the glyph box but let descender-free digits breathe. */
+  padding-block: 0.08em;
+  box-sizing: content-box;
+  margin-block: -0.08em;
+}
+.strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform var(--dur-small) var(--ease-standard);
+  will-change: transform;
+}
+.strip > span {
+  height: 1em;
+  display: block;
+  text-align: center;
+}
+.instant .strip {
+  transition: none;
+}
+.sep {
+  display: inline-block;
+}
