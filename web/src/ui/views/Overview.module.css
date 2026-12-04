@@ -1,0 +1,61 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-6);
+  max-width: 1680px;
+}
+.header {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+.h1 {
+  font-size: var(--text-xl);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.sub {
+  color: var(--text-muted);
+}
+.h2 {
+  font-size: var(--text-md);
+  font-weight: 600;
+  margin-bottom: var(--space-3);
+}
+
+.totals {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.total {
+  background: var(--surface);
+  padding: var(--space-3) var(--space-4);
+}
+.total dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+.total dd {
+  margin: 6px 0 0;
+  font-size: var(--text-2xl);
+  letter-spacing: -0.02em;
+}
+.dead {
+  color: var(--state-dead);
+}
+
+.grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+}

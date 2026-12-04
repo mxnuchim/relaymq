@@ -360,3 +360,63 @@ Entry format:
 - docs/DECISIONS.md
 - journal/{EXECUTION,LEARNINGS}.md
 **Next:** m6.3 Overview and topology: queue cards with sparklines, an SVG node layer and a particle canvas, aggregation above the caps, a reduced-motion version, and wiring the empty state's "Start a simulation".
+
+## 2026-12-04 14:02 WAT — m6.3 overview and the live flow view
+**Goal:** Milestone 6 phase 3: the overview page (totals, queue cards with sparklines) and the live topology from D-002: publishers → queues → consumers, with every message that moves drawn moving, bounded under load, and a real reduced-motion version.
+**Steps:**
+1. Pure modules in `web/src/ui/topology/`, each tested:
+   - `geometry` (cubic curves);
+   - `easing` (CSS cubic-bezier solved as browsers do, and a closed-form spring);
+   - `layout` (lanes, nodes, trays and edges at any width from 900px);
+   - `select` (which consumers a lane shows, in a stable order);
+   - `sampler` (per-edge one-second rates, with 1-in-N sampling above 40/s);
+   - `particles` (a pooled field capped at 120);
+   - `choreo` (what each of the nine event types looks like).
+2. `engine.ts` paints tokens, lease and backoff rings, and streams on one canvas, outside React. It takes events from the store's flush listener and runs a frame loop only while something moves. With reduced motion it spawns nothing and steps once a second. `Topology.tsx` renders the nodes as HTML (real links and focus) over an SVG of the edges.
+3. The overview: a totals strip, the Flow panel, and redesigned queue cards. Each card has a 60-second sparkline that glides, rates in words, and a footer only when the tab cannot vouch for something (leases taken before it opened). New primitive: `Sparkline`.
+4. Design decisions written as PROPOSED: D-017 (the overview and cards), D-018 (the flow view and the language of tokens), D-019 (numbers update at most 10 times a second; motion every frame).
+5. `web/e2e/overview.spec.ts`:
+   - the curl.sh walkthrough at 1280, 1440 and 1920px, checking that nothing is clipped and that there are no console errors;
+   - real load from `tools/loadgen` (now built in global setup), first light (tokens on the canvas), then heavy (a streaming edge with its rate, and the "showing a sample" note);
+   - reduced motion (rates instead of tokens).
+   I looked at every screenshot and fixed what they showed:
+   - the publish rate disagreed between the node and the edge, so both now read one counter;
+   - arrivals looked queued at the consumer, so tokens get a longer fade tail;
+   - retries landed on the countdown text, so they now bounce into the backoff ring;
+   - the flow was clipped at 1280px, because the layout measured the element it sized;
+   - tickers rolled under reduced motion, so they now snap;
+   - a due backoff read "0s", so it now reads "now".
+6. `web/e2e/perf.spec.ts` (`make perf`). It measures:
+   - frame times from requestAnimationFrame;
+   - events/s, counted from the broker's seq;
+   - first paint;
+   - Chrome's script, style and layout time;
+   - an optional CPU profile;
+   - heap after a forced GC through a soak.
+   The first reading was 51.7fps. The profile showed rendering, not script. Two fixes followed: the sparkline slide moved from an SVG `<g>`, which repaints every frame, to an HTML wrapper, which composites; and React views are notified at most every 100ms (`VIEW_NOTIFY_MS`), with the canvas still drawing every frame.
+7. The heavy-load e2e test first found nothing streaming. The cause: a durable broker fsyncs each receive and ack, so 2 consumers per queue manage about 13 messages/s each. The test now uses a 24-consumer fleet. In LEARNINGS.
+**Result:**
+- `make gate` green.
+- Go: 931 tests pass (183 top-level), counted from `go test -json`; unchanged.
+- Vitest: 176 tests pass, up from 138.
+- Playwright: 8 tests pass.
+- Measured with `make perf`, under loadgen's defaults against a durable broker on the same machine:
+  - **60-second run:** 2,544 events/s. 58.4fps; p50 16.7ms, p95 16.8ms, p99 33.4ms, worst 66.6ms; 22 of 3,504 frames over 33ms. Main thread busy 431ms per second (script 132, style 37, layout 13). First paint 56ms.
+  - **Before the two fixes,** at about 2,580 events/s: 51.7fps and 736ms/s busy.
+- 1-minute memory soak (the 10-minute soak is m6.7): heap 23.9MB peak in both halves, flat after the caps fill.
+- Initial JS is 104.9 KB gzipped (budget 150).
+- Known remaining cost: the reducer's copy-on-write copies each touched queue's message map (up to 5,000 tracks) once per flush, about 40ms/s under this load. It is the top script item. Left for m6.7.
+**Files:**
+- web/src/ui/topology/*
+- web/src/ui/primitives/{Sparkline.tsx,Sparkline.module.css,NumberTicker.module.css}
+- web/src/ui/views/{Overview,QueueCard}.{tsx,module.css}
+- web/src/ui/{live.ts,reducedMotion.ts}
+- web/src/data/{store.ts,store.test.ts}
+- web/e2e/{overview,perf}.spec.ts, web/e2e/{broker,global-setup,recovery.spec}.ts
+- internal/ui/dist (rebuilt)
+- docs/DECISIONS.md
+- journal/{EXECUTION,LEARNINGS,INTERFACE}.md
+**Next:**
+- m6.4: the queue page, with a virtualized message list, the inspector drawer (timeline and plain-English "why"), the "Observed since" notice, the payloads toggle, and jump-to-ID.
+- "Start a simulation" in the empty state stays unwired until the simulator lands in m6.6.
+- Still owed in m6.7: the full 10-minute soak, and reaching a strict 60fps.

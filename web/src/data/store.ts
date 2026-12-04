@@ -20,6 +20,17 @@ export interface LoggedEvent {
 
 export const EVENT_LOG_CAPACITY = 10_000;
 
+/**
+ * Views (React subscribers) hear about changes at most this often. The
+ * reducer still runs every frame and flush listeners (the canvas) still get
+ * every frame; only re-rendering numbers is throttled. Under load every
+ * count changes every frame, and re-rendering text 60 times a second costs
+ * style, layout and paint for numbers nobody can read that fast (tickers
+ * already snap above 10 changes a second, INTERFACE D-012). After a quiet
+ * spell the first change still renders on the next frame.
+ */
+export const VIEW_NOTIFY_MS = 100;
+
 /** What a flush applied, for listeners that animate individual events. */
 export interface FlushInfo {
   /** Live events this flush accepted, in order (duplicates excluded). */
@@ -48,12 +59,15 @@ export class Store {
   private scheduled = false;
   private listeners = new Set<() => void>();
   private flushListeners = new Set<(info: FlushInfo) => void>();
+  private lastNotify = -Infinity;
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null;
   readonly log = new Ring<LoggedEvent>(EVENT_LOG_CAPACITY);
 
   constructor(
     now: number,
     private readonly scheduler: Scheduler = frameScheduler,
     includeBodies = false,
+    private readonly clock: () => number = () => Date.now(),
   ) {
     this.state = initialState(now, includeBodies);
   }
@@ -95,8 +109,26 @@ export class Store {
       const events = acceptedEvents(prev, batch);
       if (events.length > 0) for (const fn of this.flushListeners) fn({ events, prev, next });
     }
-    for (const fn of this.listeners) fn();
+    this.notify();
   };
+
+  /** Tells views, now or at the end of the current VIEW_NOTIFY_MS window. */
+  private notify(): void {
+    const wait = this.lastNotify + VIEW_NOTIFY_MS - this.clock();
+    if (wait <= 0) {
+      this.emit();
+      return;
+    }
+    this.notifyTimer ??= setTimeout(() => {
+      this.notifyTimer = null;
+      this.emit();
+    }, wait);
+  }
+
+  private emit(): void {
+    this.lastNotify = this.clock();
+    for (const fn of this.listeners) fn();
+  }
 }
 
 /**

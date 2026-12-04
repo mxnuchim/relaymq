@@ -164,3 +164,41 @@ Clicking it opens the details: live since, broker start time, last disconnect an
 
 ### D-016 · 2026-12-04 10:54 WAT · PROPOSED · One focus ring
 A 2px `--focus` (`#FF8533`) outline with a 2px offset, on `:focus-visible` only, everywhere. Orange here marks "your keyboard is here", which is activity in the D-005 sense. It is 6.6:1 or better on every surface.
+
+### D-017 · 2026-12-04 12:10 WAT · PROPOSED · The overview page and queue cards
+- **Order, top to bottom:** the title with a count of queues and consumers seen; a strip of five totals across every queue (ready, leased, delayed, acked, dead), each a 24px ticking number under its glyph and label; the Flow panel (D-018); then a grid of queue cards (`minmax(320px, 1fr)`).
+- **A queue card** holds:
+  - the name in mono, with a consumer count on the right;
+  - a 60-second sparkline: published in the ready colour, acked in green with a 10% fill under it, and seconds with any retry or dead letter marked as short ticks on the baseline, in the delayed or dead colour;
+  - the five-second rates under it in words ("in 12/s · acked 11/s · retried 0.4/s"), so the colours are never the only key;
+  - the state bar, then the five counts with glyphs.
+- **A footer appears only when it is needed,** and says plainly what the tab cannot see: "3 leases were taken before this tab was watching, so their messages aren't drawn."
+- **Sparklines glide:** each second the line is redrawn one step to the left and slides into place over that second (transform only, linear). With reduced motion it steps instead.
+- **Physical cards:** a card lifts 2px under the pointer while a brighter edge fades in (an overlay's opacity, not a border change), and dips to 0.99 when pressed. The first six cards enter staggered by 30ms (D-012).
+- **Dead counts are red text** only on `--surface`, where they pass AA (D-011).
+
+### D-018 · 2026-12-04 12:10 WAT · PROPOSED · The flow view: lanes, trays and the language of tokens
+D-002 and D-004 made concrete.
+- **One lane per queue,** left to right in the order a message travels: Publishers → the queue → its consumers. At most 8 lanes, in name order; any more are named under the panel ("4 more queues are not drawn here…"), and each still has its card.
+- **Publishers are one node per queue.** The broker records no producer identity, and the node's tooltip says so. It shows the publish rate.
+- **The queue node** shows ready and leased counts. Under it hang two trays: **delayed**, with a ring that drains towards the soonest known backoff and a seconds countdown, and **dead**, which links to the dead letters. Failure comes back *under* the path it went out on, so "will retry" and "gave up" are places as well as colours.
+- **Consumers** are chips: a dot (filled orange while holding a lease, hollow when idle, dashed and dimmed when quiet), the id in mono, and a ◐ lease count. An orange ring around the dot drains towards the soonest lease deadline. Each lane shows at most 6 rows: recently-seen consumers first, then quiet ones, each group in numeric id order. Holding a lease never reorders rows, because that flips many times a second. Overflow folds into a dashed "+N more" row, which receives its consumers' tokens and shows their total leases. Simulated consumers (`sim-*`) carry a SIM badge.
+- **What each event looks like:**
+  - published: a ready-coloured token glides into the queue (enter easing, 360ms); a delayed publish goes into the delayed tray instead;
+  - received: an orange token travels the edge to its consumer (standard easing, 360ms);
+  - acked: a green check pops at the consumer and floats up 12px as it fades;
+  - nacked: the token swings back under the edges and bounces into the backoff ring on the bouncy spring, overshooting by about a third and settling;
+  - lease_expired: the lease ring bursts (an orange ripple), then the same bounce;
+  - dead_lettered: a red token rises a little, then drops slowly and then hard (weighty easing, 560ms) into the dead tray, and lands with a red ripple;
+  - promoted: a short hop from the delayed tray up into the queue;
+  - requeued: the token rises from the dead tray back into the queue;
+  - lease_extended: an orange ripple at the consumer.
+  Tokens fade in as they leave and fade out as they arrive, so they enter their target rather than stopping on top of it.
+- **Under load (D-012's rules, applied):** at most 120 particles. An edge above 40 events/s becomes a flowing dashed stream with a rate label, and only 1 in N of its events gets a token. The panel header then says "Busy: showing a sample of tokens, as few as 1 in N". Rates on the flow all come from one one-second counter, so the flow never shows two different numbers for one thing. Events that arrive while the tab is hidden, or during catch-up, are never animated.
+- **Reduced motion:** no tokens and no streams. Every active delivery edge shows its rate, the header says "Reduced motion: rates instead of moving tokens", and lease and backoff rings step once a second.
+- **Hover:** hovering a lane brightens its edges. The queue node lifts like a card.
+- **Accessibility:** each lane is a labelled group. The queue node is a link whose accessible name states its counts and consumers. The dead tray is a link that names its count. The canvas is `aria-hidden` and never takes pointer events.
+- **Not decided here:** the per-consumer actions on the canvas (D-008) come with failure simulation.
+
+### D-019 · 2026-12-04 12:45 WAT · PROPOSED · Numbers update at most ten times a second; motion runs every frame
+Under load, every count changes every frame. Text on screen (counts, rates, sparklines, the rail) now re-renders at most every 100ms. The first change after a quiet spell still shows on the next frame, so a single curl publish is instant. The flow canvas still draws every frame. This extends D-012's rule that tickers snap above 10 changes a second: nobody can read numbers faster than that, and re-rendering them was the largest cost in the first frame-rate measurement (see LEARNINGS 2026-12-04 12:45).

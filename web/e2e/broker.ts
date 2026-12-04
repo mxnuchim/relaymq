@@ -79,3 +79,16 @@ export const test = base.extend<{ broker: Broker }>({
   },
 });
 export { expect } from "@playwright/test";
+
+/**
+ * Runs tools/loadgen against a broker (built in global-setup). Resolves when
+ * it exits; it stops by itself after `-for`.
+ */
+export function runLoad(broker: Broker, args: string[]): Promise<void> {
+  const bin = process.env.RELAYMQ_LOADGEN;
+  if (!bin) throw new Error("RELAYMQ_LOADGEN is not set: run through playwright, which builds it in global-setup");
+  const p = spawn(bin, ["-addr", broker.url, "-quiet", ...args], { stdio: "ignore" });
+  return new Promise((resolve, reject) => {
+    p.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`loadgen exited with ${code}`))));
+  });
+}

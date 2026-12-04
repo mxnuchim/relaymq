@@ -634,6 +634,28 @@ fleet that uses only the public HTTP API, with nack and abandon rates so the
 load includes retries and expired leases. `make load ARGS="-for 60s"`.
 **Cost:** a second small binary in the module, never shipped in `relaymq`.
 
+### The flow view draws motion on one canvas, outside React · *PROPOSED*
+**Why:** at 2,000 events/s, a DOM element or a React render per token would
+cost layout and reconciliation for every event. The nodes and edges are HTML
+and SVG, re-rendered only when the layout changes, so text, links and focus
+stay real. Everything that moves (tokens, lease and backoff rings, streams) is
+painted on one canvas by `web/src/ui/topology/engine.ts`, which takes events
+straight from the store's flush listener and runs a frame loop only while
+something is moving. The choreography, layout, sampler and particle field are
+pure modules with their own tests.
+**Cost:** what the canvas draws is invisible to the accessibility tree, so
+every fact it shows also exists as text (counts, rates, the lane labels).
+
+### Views are notified at most every 100 ms; the canvas every frame · *PROPOSED*
+**Why:** measured. Re-rendering every count on every flush under 2,500
+events/s held the page at 51.7 fps. With view notifications throttled to
+`VIEW_NOTIFY_MS` (and the sparkline slide moved to an HTML element), it ran
+at 59.1 fps with p95 16.8 ms. The reducer still runs every frame, the first
+change after a quiet spell still renders on the next frame, and the last
+notification always carries the latest state. INTERFACE D-019 records the
+visible side.
+**Cost:** under load, numbers lag the canvas by up to 100 ms.
+
 ---
 
 ## Proposed, not yet built

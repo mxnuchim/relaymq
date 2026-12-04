@@ -48,6 +48,25 @@ describe("Store", () => {
     expect(seen, "seqs handed to the animation layer").toEqual(Array.from({ length: 21 }, (_, i) => i + 1));
   });
 
+  it("tells views at most every 100ms under load, and always ends on the latest state", async () => {
+    let now = 0;
+    const sched = manual();
+    const store = new Store(0, sched, false, () => now);
+    const seen: number[] = [];
+    store.subscribe(() => seen.push(store.getState().counters.received));
+    const r = replay(loadFixture("late-join"));
+    const per = Math.ceil(r.actions.length / 30);
+    // 30 frames, 16ms apart: half a second of a busy stream.
+    for (let f = 0; f < 30; f++) {
+      r.actions.slice(f * per, (f + 1) * per).forEach((a) => store.dispatch(a));
+      sched.run();
+      now += 16;
+    }
+    expect(seen.length, "notifications for 30 frames in 480ms").toBeLessThanOrEqual(6);
+    await new Promise((res) => setTimeout(res, 120));
+    expect(seen.at(-1), "the last notification carries the final state").toBe(store.getState().counters.received);
+  });
+
   it("logs every received event in a bounded ring", () => {
     const store = new Store(0, manual());
     const r = replay(loadFixture("late-join"));

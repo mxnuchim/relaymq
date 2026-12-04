@@ -40,18 +40,20 @@ export function setShowPayloads(on: boolean): void {
  * new array does not re-render on every unrelated flush as long as `isEqual`
  * says the result is the same.
  */
-export function useStore<T>(select: (s: AppState) => T, isEqual: (a: T, b: T) => boolean = Object.is): T {
-  const cache = useRef<{ state: AppState; value: T } | null>(null);
+export function useStore<T>(select: (s: AppState) => T, isEqual: (a: T, b: T) => boolean = Object.is, key?: unknown): T {
+  // `key` is for selectors that also read something outside the state, such
+  // as the time: a new key re-runs the selector even if the state is the same.
+  const cache = useRef<{ state: AppState; key: unknown; value: T } | null>(null);
   const get = () => {
     const state = store.getState();
     const c = cache.current;
-    if (c && c.state === state) return c.value;
+    if (c && c.state === state && Object.is(c.key, key)) return c.value;
     const value = select(state);
     if (c && isEqual(c.value, value)) {
-      cache.current = { state, value: c.value };
+      cache.current = { state, key, value: c.value };
       return c.value;
     }
-    cache.current = { state, value };
+    cache.current = { state, key, value };
     return value;
   };
   return useSyncExternalStore(store.subscribe, get, get);

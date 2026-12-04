@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 
 export default function globalSetup(): void {
   const repo = fileURLToPath(new URL("../..", import.meta.url));
-  const bin = join(mkdtempSync(join(tmpdir(), "relaymq-e2e-")), "relaymq");
+  const dir = mkdtempSync(join(tmpdir(), "relaymq-e2e-"));
+  const bin = join(dir, "relaymq");
+  const loadgen = join(dir, "loadgen");
   execFileSync("go", ["build", "-o", bin, "./cmd/relaymq"], { cwd: repo, stdio: "inherit" });
+  execFileSync("go", ["build", "-o", loadgen, "./tools/loadgen"], { cwd: repo, stdio: "inherit" });
   process.env.RELAYMQ_BIN = bin;
+  process.env.RELAYMQ_LOADGEN = loadgen;
 }

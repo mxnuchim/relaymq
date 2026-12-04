@@ -1,0 +1,26 @@
+.frame {
+  overflow: hidden;
+}
+.spark {
+  display: block;
+}
+/* Drawn one step left of where it was; slides right-to-left into place over
+   the second until the next bucket lands. --step is one bucket as a
+   percentage of the width, so it holds at any card width. */
+.slide {
+  animation: slide 1000ms linear both;
+  will-change: transform;
+}
+@keyframes slide {
+  from {
+    transform: translateX(var(--step));
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .slide {
+    animation: none;
+  }
+}

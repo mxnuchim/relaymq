@@ -290,3 +290,28 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** The dev event inspector's virtualized list rendered no rows.
 **Learning:** `contain: strict` includes size containment, so the element's height no longer comes from its content. Inside a flex column with no explicit size, it collapsed to 0px, the virtualizer computed zero visible rows, and nothing rendered, with no error.
 **Rule going forward:** `VirtualList` takes a `style` prop; callers give it a definite size (`flex: 1; min-height: 0` in a flex column, or a fixed height). If a virtual list is empty, check its measured height first.
+
+## 2026-12-04 12:45 WAT — [web] A CSS transform on an SVG element repaints; on an HTML element it composites
+**Context:** The first frame-rate measurement of the overview under 2,500 events/s was 51.7fps. The CPU profile was dominated by `(program)`, Chrome's own rendering work, not by script.
+**Learning:** The sparklines slid by animating `transform` on an SVG `<g>`. Chrome does not composite transforms on SVG child elements, so every sparkline repainted its whole SVG on every frame, forever. The same animation on an HTML `<div>` wrapping the SVG runs on the compositor. Separately, notifying React on every flush at 60Hz cost about 140ms/s of script, style and layout for numbers nobody can read that fast. With both fixed: 59.1fps, p95 16.8ms, and main-thread work fell from 736 to 408ms/s.
+**Rule going forward:** Animate HTML elements only, never SVG children. Views are notified at most every `VIEW_NOTIFY_MS` (100ms), and only the canvas gets every frame. `make perf` with `RELAYMQ_PERF_PROFILE=1` prints the hottest functions, and the perf spec reports Chrome's script, style and layout milliseconds per second. Measure before guessing.
+
+## 2026-12-04 12:45 WAT — [web] `animation-fill-mode: both` freezes the transform that hover wants to change
+**Context:** Cards and consumer chips enter with a rise animation, and lift on hover.
+**Learning:** With `both` (or `forwards`), the finished animation keeps applying its final keyframe's `transform`. That overrides the `:hover` transform, so the lift silently never happens. `backwards` applies the first keyframe during the stagger delay, which is all the entry needs, and lets go when the animation ends.
+**Rule going forward:** Entry animations on anything interactive use `animation-fill-mode: backwards`.
+
+## 2026-12-04 12:45 WAT — [web] Measuring an element whose size you set from the measurement locks in the first guess
+**Context:** At 1280px the flow view's consumer column was clipped off the right edge.
+**Learning:** The topology measured its stage with a ResizeObserver and set the stage's `min-width` from the layout. The first layout used a 1,032px guess, so the stage became 1,032px, the observer reported 1,032px, and the layout never shrank to the 984px it actually had. The e2e check passed anyway, because it compared the panel to the window, not the nodes to the panel.
+**Rule going forward:** Measure the container (the scroller), never the thing sized from the measurement. Layout tests assert that the last node fits inside its panel.
+
+## 2026-12-04 12:45 WAT — [go] Against a durable broker, one consumer does about 13 messages a second
+**Context:** An e2e test drove 600 messages/s with 2 consumers per queue and expected busy delivery edges. Run alone against a memory broker, loadgen kept up easily.
+**Learning:** A durable broker answers each receive and each ack only after its fsync (DECISIONS, "Group commit"). On macOS that is `F_FULLFSYNC`, so one sequential consumer pays two fsyncs per message and manages about 13 a second. With 24 consumers per queue, group commit batches them and 600/s is easy. This is the documented cost of the design, not a bug, but it makes "the consumer is slow" look like "the UI shows nothing".
+**Rule going forward:** Load tests against a durable broker use a realistic consumer fleet (24 per queue). When throughput looks wrong, first check whether the broker is durable or in memory.
+
+## 2026-12-04 12:45 WAT — [web] A headless Chromium stall under heavy machine load looks like a hung page
+**Context:** One e2e run failed with `page.goto` waiting 147s for the load event. The trace showed the HTML served in 3ms and the CSS and JS requests never answered.
+**Learning:** The broker was not at fault: 400 concurrent asset requests against a fresh binary all answered in under a second. The same suite passed in 33s right after. The machine's load average was 9 at the time.
+**Rule going forward:** Before debugging a hung e2e page, check the trace's network log and hit the server directly. Do not run perf measurements and other heavy work at the same time.

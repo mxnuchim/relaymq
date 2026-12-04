@@ -1,0 +1,138 @@
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  text-decoration: none;
+  /* Physical: lifts under the pointer, dips when pressed. Transform only;
+     the brighter edge is an overlay fading in. */
+  transition: transform var(--dur-small) var(--ease-enter);
+  animation: enter var(--dur-medium) var(--ease-enter) backwards;
+}
+.card::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid var(--border-strong);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-micro) var(--ease-standard);
+}
+.card:hover {
+  transform: translateY(-2px);
+}
+.card:hover::after {
+  opacity: 1;
+}
+.card:active {
+  transform: translateY(0) scale(0.99);
+  transition-duration: 60ms;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.name {
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.badge {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  padding: 0 6px;
+}
+.consumers {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.spark {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+}
+.rates span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.rates i {
+  width: 8px;
+  height: 2px;
+  border-radius: 1px;
+}
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+}
+.stats dt {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.stats dd {
+  margin: 4px 0 0;
+  font-size: var(--text-lg);
+}
+/* Dead text is AA on --surface (4.99:1), the card's background (D-011). */
+.deadValue {
+  color: var(--state-dead);
+}
+
+.foot {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .card {
+    animation-name: fade;
+  }
+  .card:hover {
+    transform: none;
+  }
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}

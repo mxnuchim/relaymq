@@ -32,3 +32,10 @@
 .sep {
   display: inline-block;
 }
+
+/* Reduced motion: a value changing in place snaps (D-012). */
+@media (prefers-reduced-motion: reduce) {
+  .strip {
+    transition: none;
+  }
+}

@@ -9,7 +9,7 @@ const repo = fileURLToPath(new URL("../..", import.meta.url));
 
 /** Reads the counts the card for `queue` shows, from the screen-reader text of each ticker. */
 async function cardCounts(page: Page, queue: string) {
-  const card = page.getByRole("link", { name: new RegExp(`^${queue}`) }).filter({ has: page.locator("dl") });
+  const card = page.getByTestId(`queue-card-${queue}`);
   const out: Record<string, number> = {};
   for (const label of ["Ready", "Leased", "Delayed", "Acked", "Dead"]) {
     const dd = card.locator("dt", { hasText: label }).locator("xpath=following-sibling::dd[1]");
