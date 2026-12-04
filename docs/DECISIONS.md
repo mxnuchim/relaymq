@@ -616,6 +616,24 @@ boundary, `go vet ./...` and `go test ./...` descend into `web/node_modules`
 and run on third-party code.
 **Cost:** one explanatory file that contains no Go.
 
+### The UI's tests replay real recorded streams · *PROPOSED*
+**Why:** a hand-written event sequence tests the reducer against our beliefs
+about the broker, not against the broker. `tools/fixtures` starts the real
+binary, drives it through the public API, and records the raw SSE bytes, the
+snapshots taken along the way, and how each stream ended, into
+`web/fixtures/*.json`. Six scenarios: the curl walkthrough, a tab opened
+mid-run, a graceful restart, a `kill -9` restart, an in-memory restart, and a
+real `dropped` ending (forced with a 2 KB socket receive buffer under load).
+**Cost:** about 1.2 MB of JSON in the repo, and the fixtures must be
+re-recorded (`make fixtures`) after any change to the event format.
+
+### `tools/loadgen` measures the UI's budgets · *PROPOSED*
+**Why:** "60fps at 2,000 events/s" means nothing unless anyone can produce
+2,000 events/s again. `tools/loadgen` is a stdlib-only producer and consumer
+fleet that uses only the public HTTP API, with nack and abandon rates so the
+load includes retries and expired leases. `make load ARGS="-for 60s"`.
+**Cost:** a second small binary in the module, never shipped in `relaymq`.
+
 ---
 
 ## Proposed, not yet built

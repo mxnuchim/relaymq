@@ -131,6 +131,12 @@ export interface Connection {
   liveSince?: number;
   /** Whether the stream was opened with include_bodies=true. */
   includeBodies: boolean;
+  /**
+   * What the last catch-up snapshot changed beyond the counts: queues the
+   * broker no longer has, and queues whose history went backwards. Both mean
+   * an in-memory broker restarted and lost everything.
+   */
+  lastCatchUp?: { at: number; removed: string[]; reset: string[] };
 }
 
 /** Protocol counters, for the event inspector and for tests. */

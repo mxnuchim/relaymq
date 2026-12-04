@@ -254,19 +254,24 @@ class Draft {
       if (!list) byQueue.set(e.queue, (list = []));
       list.push(e);
     }
+    const reset: string[] = [];
     for (const snap of snaps) {
       seen.add(snap.name);
-      this.baseline(at, snap, byQueue.get(snap.name) ?? []);
+      if (this.baseline(at, snap, byQueue.get(snap.name) ?? [])) reset.push(snap.name);
       byQueue.delete(snap.name);
     }
     // A queue this tab knew that the broker no longer has: its history is
     // gone (an in-memory broker restarted). Drop it.
+    const removed: string[] = [];
     for (const name of [...this.s.queues.keys()]) {
-      if (!seen.has(name) && !byQueue.has(name)) this.queuesMut().delete(name);
+      if (!seen.has(name)) {
+        this.queuesMut().delete(name);
+        removed.push(name);
+      }
     }
     this.s.mode = "live";
     this.s.buffer = [];
-    this.s.conn = { ...this.s.conn, phase: "live", attempt: 0, liveSince: at };
+    this.s.conn = { ...this.s.conn, phase: "live", attempt: 0, liveSince: at, lastCatchUp: { at, removed, reset } };
     // Queues created after the snapshot was taken: their events are all
     // in the buffer, so feed them through the normal path.
     for (const events of byQueue.values()) for (const e of events) this.onEvent(e);
@@ -281,9 +286,11 @@ class Draft {
 
   /**
    * Makes `snap` the queue's baseline, then applies `events` (protocol step
-   * 3: skipping any at or below the snapshot's seq).
+   * 3: skipping any at or below the snapshot's seq). Returns true if the
+   * queue's history went backwards and was reset.
    */
-  private baseline(at: number, snap: QueueSnapshot, events: readonly WireEvent[]): void {
+  private baseline(at: number, snap: QueueSnapshot, events: readonly WireEvent[]): boolean {
+    let wasReset = false;
     let q = this.queue(snap.name);
     if (!q) {
       q = this.putQueue(newQueue(snap.name, at, snap.config));
@@ -293,6 +300,7 @@ class Draft {
       const fresh = newQueue(snap.name, at, snap.config);
       fresh.resetAt = at;
       q = this.putQueue(fresh);
+      wasReset = true;
     } else if (snap.seq > q.seq && q.seq > 0) {
       // Events between q.seq and snap.seq were missed. The counts will be
       // right (they come from the snapshot), but any message this tab was
@@ -329,6 +337,7 @@ class Draft {
       this.counters().applied++;
     }
     this.counters().duplicates += skipped;
+    return wasReset;
   }
 
   private onReconcile(at: number, snaps: QueueSnapshot[]): void {

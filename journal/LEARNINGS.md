@@ -275,3 +275,18 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** Batching incoming events into one React render per frame.
 **Learning:** Browsers pause rAF entirely in background tabs, but the stream keeps delivering. With rAF as the only flush trigger, a tab left in the background at 2,000 events/s would accumulate an unbounded inbox and then apply it all in one enormous frame when it came back.
 **Rule going forward:** The store flushes on rAF when the page is visible and on a 250ms timer when `document.hidden`. Every buffer in the data layer has a stated cap (`MAX_PENDING`, `MAX_TRACKS_PER_QUEUE`, the 10,000-event ring).
+
+## 2026-12-04 11:08 WAT — [go] A real `dropped` ending needs the reader to be slow at the socket, not in user space
+**Context:** Recording a fixture in which the broker drops a slow SSE subscriber.
+**Learning:** Reading slowly from a normal connection does not reliably trigger a drop: the kernel's receive buffer (hundreds of KB on macOS) absorbs the backlog, so the broker's per-subscriber buffer never fills. Setting `SO_RCVBUF` to 2048 on the dialled connection before the request makes TCP back-pressure reach the broker within a second under loadgen. A second trap: after `http.ReadResponse`, the body is chunked, so the raw bytes must be read through `res.Body` (the chunked decoder), not the `bufio.Reader` underneath, or the fixture contains chunk-size lines.
+**Rule going forward:** To test back-pressure, shrink the socket buffer (`tools/fixtures`, the `dropped` scenario). Always read HTTP bodies through `res.Body`.
+
+## 2026-12-04 11:08 WAT — [web] After an in-memory restart, "your queues came back" is a lie
+**Context:** The toast shown when the client notices the broker restarted.
+**Learning:** The first version always said the queues came back from disk. A memory-mode broker restarts empty: its snapshot lacks queues the tab knew, or reports a lower `seq` for a queue that was recreated. The recorded `memory-restart` fixture caught it, because the reducer test asserted the queues were removed while the toast copy claimed they were intact.
+**Rule going forward:** The reducer records what each catch-up removed or reset (`conn.lastCatchUp`), and the restart notice is worded from that record, never assumed. Every message the UI shows about state must come from state.
+
+## 2026-12-04 11:08 WAT — [web] `contain: strict` gives an element zero height unless its parent sizes it
+**Context:** The dev event inspector's virtualized list rendered no rows.
+**Learning:** `contain: strict` includes size containment, so the element's height no longer comes from its content. Inside a flex column with no explicit size, it collapsed to 0px, the virtualizer computed zero visible rows, and nothing rendered, with no error.
+**Rule going forward:** `VirtualList` takes a `style` prop; callers give it a definite size (`flex: 1; min-height: 0` in a flex column, or a fixed height). If a virtual list is empty, check its measured height first.

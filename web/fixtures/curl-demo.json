@@ -1,0 +1,63 @@
+{
+  "scenario": "curl-demo",
+  "description": "examples/curl.sh run against a fresh durable broker, watched with include_bodies=true from before the first event: publish, receive, ack, nack with backoff, a lease that expires, a refused late ack, dead-lettering and a requeue.",
+  "recorded_at": "2026-12-04T10:00:58Z",
+  "steps": [
+    {
+      "kind": "stream",
+      "raw": "retry: 2000\n: connected\n\ndata: {\"queue\":\"demo-46493\",\"seq\":1,\"type\":\"published\",\"message_id\":1,\"attempt\":0,\"body\":{\"to\":\"ada@example.com\"},\"at\":\"2026-12-04T10:00:52.687733Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":2,\"type\":\"received\",\"message_id\":1,\"consumer\":\"worker-1\",\"attempt\":1,\"lease_deadline\":\"2026-12-04T10:00:53.709041Z\",\"at\":\"2026-12-04T10:00:52.709041Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":3,\"type\":\"lease_extended\",\"message_id\":1,\"consumer\":\"worker-1\",\"attempt\":1,\"lease_deadline\":\"2026-12-04T10:00:53.730178Z\",\"at\":\"2026-12-04T10:00:52.730178Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":4,\"type\":\"acked\",\"message_id\":1,\"consumer\":\"worker-1\",\"attempt\":1,\"at\":\"2026-12-04T10:00:52.749887Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":5,\"type\":\"published\",\"message_id\":2,\"attempt\":0,\"body\":{\"task\":\"flaky\"},\"at\":\"2026-12-04T10:00:52.791619Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":6,\"type\":\"received\",\"message_id\":2,\"consumer\":\"worker-1\",\"attempt\":1,\"lease_deadline\":\"2026-12-04T10:00:53.822077Z\",\"at\":\"2026-12-04T10:00:52.822077Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":7,\"type\":\"nacked\",\"message_id\":2,\"consumer\":\"worker-1\",\"attempt\":1,\"cause\":\"nack\",\"available_at\":\"2026-12-04T10:00:53.029045652Z\",\"at\":\"2026-12-04T10:00:52.846159Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":8,\"type\":\"promoted\",\"message_id\":2,\"attempt\":1,\"at\":\"2026-12-04T10:00:53.671065Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":9,\"type\":\"received\",\"message_id\":2,\"consumer\":\"worker-2\",\"attempt\":2,\"lease_deadline\":\"2026-12-04T10:00:54.680878Z\",\"at\":\"2026-12-04T10:00:53.680878Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":10,\"type\":\"dead_lettered\",\"message_id\":2,\"consumer\":\"worker-2\",\"attempt\":2,\"cause\":\"nack\",\"at\":\"2026-12-04T10:00:53.738449Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":11,\"type\":\"requeued\",\"message_id\":2,\"attempt\":0,\"cause\":\"manual\",\"at\":\"2026-12-04T10:00:53.813595Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":12,\"type\":\"received\",\"message_id\":2,\"consumer\":\"worker-3\",\"attempt\":1,\"lease_deadline\":\"2026-12-04T10:00:54.8373Z\",\"at\":\"2026-12-04T10:00:53.8373Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":13,\"type\":\"acked\",\"message_id\":2,\"consumer\":\"worker-3\",\"attempt\":1,\"at\":\"2026-12-04T10:00:53.89316Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":14,\"type\":\"published\",\"message_id\":3,\"attempt\":0,\"body\":{\"task\":\"abandoned\"},\"at\":\"2026-12-04T10:00:53.918023Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":15,\"type\":\"received\",\"message_id\":3,\"consumer\":\"ghost\",\"attempt\":1,\"lease_deadline\":\"2026-12-04T10:00:54.963004Z\",\"at\":\"2026-12-04T10:00:53.963004Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":16,\"type\":\"lease_expired\",\"message_id\":3,\"consumer\":\"ghost\",\"attempt\":1,\"cause\":\"lease_expired\",\"available_at\":\"2026-12-04T10:00:55.788512604Z\",\"at\":\"2026-12-04T10:00:55.671175Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":17,\"type\":\"promoted\",\"message_id\":3,\"attempt\":1,\"at\":\"2026-12-04T10:00:56.669909Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":18,\"type\":\"received\",\"message_id\":3,\"consumer\":\"worker-4\",\"attempt\":2,\"lease_deadline\":\"2026-12-04T10:00:57.677704Z\",\"at\":\"2026-12-04T10:00:56.677704Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":19,\"type\":\"acked\",\"message_id\":3,\"consumer\":\"worker-4\",\"attempt\":2,\"at\":\"2026-12-04T10:00:56.723604Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":20,\"type\":\"published\",\"message_id\":4,\"attempt\":0,\"dedupe_key\":\"order-7\",\"body\":{\"order\":7},\"at\":\"2026-12-04T10:00:56.747988Z\"}\n\ndata: {\"queue\":\"demo-46493\",\"seq\":21,\"type\":\"published\",\"message_id\":5,\"attempt\":0,\"available_at\":\"2026-12-04T10:01:56.805531Z\",\"body\":{\"task\":\"scheduled\"},\"at\":\"2026-12-04T10:00:56.805531Z\"}\n\n",
+      "ended_by": "client-closed",
+      "marks": [
+        {
+          "offset": 25,
+          "kind": "health",
+          "body": {
+            "started_at": "2026-12-04T10:00:52.43501Z",
+            "status": "ok"
+          }
+        },
+        {
+          "offset": 25,
+          "kind": "snapshot",
+          "body": [],
+          "note": "the tab's first snapshot: nothing exists yet"
+        },
+        {
+          "offset": 3495,
+          "kind": "health",
+          "body": {
+            "started_at": "2026-12-04T10:00:52.43501Z",
+            "status": "ok"
+          }
+        },
+        {
+          "offset": 3495,
+          "kind": "snapshot",
+          "body": [
+            {
+              "name": "demo-46493",
+              "config": {
+                "lease_ms": 1000,
+                "max_attempts": 2,
+                "backoff_base_ms": 200,
+                "backoff_max_ms": 200,
+                "dedupe_window_ms": 300000,
+                "retention_ms": 600000
+              },
+              "stats": {
+                "ready": 1,
+                "leased": 0,
+                "acked": 3,
+                "dead": 0,
+                "delayed": 1
+              },
+              "seq": 21
+            }
+          ],
+          "note": "final: every event above is folded into these counts"
+        }
+      ],
+      "note": "opened before the demo; snapshot marks show where GET /v1/queues answered"
+    }
+  ]
+}

@@ -1,0 +1,105 @@
+{
+  "scenario": "restart-kill9",
+  "description": "A durable broker stopped with SIGKILL (a crash: the stream just stops, with no explanation) while worker-1 holds a lease, then restarted on the same data dir. seq carries on; health's started_at changes; the lease survives and is acked after the restart.",
+  "recorded_at": "2026-12-04T10:01:12Z",
+  "steps": [
+    {
+      "kind": "stream",
+      "raw": "retry: 2000\n: connected\n\ndata: {\"queue\":\"jobs\",\"seq\":1,\"type\":\"published\",\"message_id\":1,\"attempt\":0,\"at\":\"2026-12-04T10:01:09.878803Z\"}\n\ndata: {\"queue\":\"jobs\",\"seq\":2,\"type\":\"published\",\"message_id\":2,\"attempt\":0,\"at\":\"2026-12-04T10:01:09.882957Z\"}\n\ndata: {\"queue\":\"jobs\",\"seq\":3,\"type\":\"published\",\"message_id\":3,\"attempt\":0,\"at\":\"2026-12-04T10:01:09.888237Z\"}\n\ndata: {\"queue\":\"jobs\",\"seq\":4,\"type\":\"published\",\"message_id\":4,\"attempt\":0,\"at\":\"2026-12-04T10:01:09.892927Z\"}\n\ndata: {\"queue\":\"jobs\",\"seq\":5,\"type\":\"received\",\"message_id\":1,\"consumer\":\"worker-1\",\"attempt\":1,\"lease_deadline\":\"2026-12-04T10:02:09.895665Z\",\"at\":\"2026-12-04T10:01:09.895665Z\"}\n\ndata: {\"queue\":\"jobs\",\"seq\":6,\"type\":\"received\",\"message_id\":2,\"consumer\":\"worker-1\",\"attempt\":1,\"lease_deadline\":\"2026-12-04T10:02:09.900029Z\",\"at\":\"2026-12-04T10:01:09.900029Z\"}\n\ndata: {\"queue\":\"jobs\",\"seq\":7,\"type\":\"acked\",\"message_id\":1,\"consumer\":\"worker-1\",\"attempt\":1,\"at\":\"2026-12-04T10:01:09.903039Z\"}\n\n",
+      "ended_by": "connection-closed",
+      "marks": [
+        {
+          "offset": 25,
+          "kind": "health",
+          "body": {
+            "started_at": "2026-12-04T10:01:09.828813Z",
+            "status": "ok"
+          }
+        },
+        {
+          "offset": 25,
+          "kind": "snapshot",
+          "body": [],
+          "note": "before anything happens"
+        }
+      ],
+      "note": "before the restart"
+    },
+    {
+      "kind": "stream",
+      "raw": "retry: 2000\n: connected\n\ndata: {\"queue\":\"jobs\",\"seq\":8,\"type\":\"acked\",\"message_id\":2,\"consumer\":\"worker-1\",\"attempt\":1,\"at\":\"2026-12-04T10:01:10.257336Z\"}\n\ndata: {\"queue\":\"jobs\",\"seq\":9,\"type\":\"published\",\"message_id\":5,\"attempt\":0,\"at\":\"2026-12-04T10:01:10.268896Z\"}\n\n",
+      "ended_by": "client-closed",
+      "marks": [
+        {
+          "offset": 25,
+          "kind": "health",
+          "body": {
+            "started_at": "2026-12-04T10:01:10.228935Z",
+            "status": "ok"
+          }
+        },
+        {
+          "offset": 25,
+          "kind": "snapshot",
+          "body": [
+            {
+              "name": "jobs",
+              "config": {
+                "lease_ms": 60000,
+                "max_attempts": 3,
+                "backoff_base_ms": 1000,
+                "backoff_max_ms": 300000,
+                "dedupe_window_ms": 300000,
+                "retention_ms": 600000
+              },
+              "stats": {
+                "ready": 2,
+                "leased": 1,
+                "acked": 1,
+                "dead": 0,
+                "delayed": 0
+              },
+              "seq": 7
+            }
+          ],
+          "note": "after the restart: the held lease and its message survived"
+        },
+        {
+          "offset": 269,
+          "kind": "health",
+          "body": {
+            "started_at": "2026-12-04T10:01:10.228935Z",
+            "status": "ok"
+          }
+        },
+        {
+          "offset": 269,
+          "kind": "snapshot",
+          "body": [
+            {
+              "name": "jobs",
+              "config": {
+                "lease_ms": 60000,
+                "max_attempts": 3,
+                "backoff_base_ms": 1000,
+                "backoff_max_ms": 300000,
+                "dedupe_window_ms": 300000,
+                "retention_ms": 600000
+              },
+              "stats": {
+                "ready": 3,
+                "leased": 0,
+                "acked": 2,
+                "dead": 0,
+                "delayed": 0
+              },
+              "seq": 9
+            }
+          ],
+          "note": "final: every event above is folded into these counts"
+        }
+      ],
+      "note": "after the restart"
+    }
+  ]
+}

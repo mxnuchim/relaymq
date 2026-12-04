@@ -1,5 +1,5 @@
 # One command per gate. `make gate` is what must pass before every commit.
-.PHONY: gate go-gate ui-gate ui-deps ui-build ui-check e2e perf load build
+.PHONY: gate go-gate ui-gate ui-deps ui-build ui-check e2e perf load fixtures build
 
 gate: go-gate ui-gate
 
@@ -40,6 +40,13 @@ perf: ui-deps
 # Drive a running broker hard: make load ARGS="-rate 800 -for 60s"
 load:
 	go run ./tools/loadgen $(ARGS)
+
+# Re-record web/fixtures from a real broker (tools/fixtures). The reducer
+# tests replay these; re-record after any change to the event format.
+fixtures:
+	go build -o web/.stale-check/relaymq ./cmd/relaymq
+	go build -o web/.stale-check/loadgen ./tools/loadgen
+	go run ./tools/fixtures -bin web/.stale-check/relaymq -loadgen web/.stale-check/loadgen -out web/fixtures
 
 build:
 	go build -o relaymq ./cmd/relaymq

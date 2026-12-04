@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { MotionProvider } from "./motion";
 import { Toaster, toast } from "./primitives/toast";
 import { ConnectionPill } from "./views/ConnectionPill";
@@ -13,6 +13,24 @@ import { Button } from "./primitives/Button";
 import { NumberTicker } from "./primitives/NumberTicker";
 import { setAnnouncer } from "./primitives/announce";
 import s from "./App.module.css";
+
+// Development only: a static `import.meta.env.DEV` check lets the production
+// build drop the inspector and its import entirely.
+const EventInspector = import.meta.env.DEV ? lazy(() => import("./views/EventInspector")) : null;
+
+function useDevInspector(): [boolean, (v: boolean) => void] {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!EventInspector) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.key === "`" && !/INPUT|TEXTAREA|SELECT/.test(t.tagName)) setOpen((o) => !o);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return [open, setOpen];
+}
 
 function Brand() {
   return (
@@ -64,7 +82,18 @@ function useRestartNotice() {
       const c = store.getState().conn;
       if (c.restartedAt !== seen && c.phase === "live") {
         seen = c.restartedAt;
-        toast({ tone: "activity", icon: "refresh", title: "Broker restarted", body: "It came back with its queues intact. Every count was re-read; nothing on screen is stale." }, 7000);
+        const lost = (c.lastCatchUp?.removed.length ?? 0) + (c.lastCatchUp?.reset.length ?? 0);
+        if (lost > 0)
+          toast(
+            {
+              tone: "error",
+              icon: "refresh",
+              title: "Broker restarted without its data",
+              body: "It runs in memory (--data-dir memory), so its queues and messages are gone. What this tab showed before has been cleared.",
+            },
+            10_000,
+          );
+        else toast({ tone: "activity", icon: "refresh", title: "Broker restarted", body: "Its queues came back from disk. Every count was re-read, so nothing on screen is stale." }, 7000);
       }
     });
   }, []);
@@ -88,6 +117,7 @@ function Main({ onSimulate }: { onSimulate: () => void }) {
 export function App() {
   const [, setSimOpen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
+  const [inspector, setInspector] = useDevInspector();
   useRestartNotice();
   useEffect(() => {
     setAnnouncer(setAnnouncement);
@@ -120,6 +150,11 @@ export function App() {
       <div aria-live="polite" aria-atomic="true" className="sr-only">
         {announcement}
       </div>
+      {EventInspector && inspector && (
+        <Suspense fallback={null}>
+          <EventInspector onClose={() => setInspector(false)} />
+        </Suspense>
+      )}
       <Toaster />
     </MotionProvider>
   );

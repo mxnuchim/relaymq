@@ -317,3 +317,46 @@ Entry format:
 - docs: README.md, docs/DECISIONS.md, .gitignore
 - journal: journal/{INTERFACE,EXECUTION,LEARNINGS}.md
 **Next:** m6.2: record real fixtures from the broker, then table-driven reducer and sync tests (gaps, duplicates, reconnect, dropped, both kinds of restart), the dev-only event inspector, and tools/loadgen.
+
+## 2026-12-04 11:08 WAT — m6.2 live data layer: recorded fixtures, event inspector, load generator
+**Goal:** Milestone 6 phase 2: prove the data layer against the real broker. Record fixtures, test the reducer and the catch-up protocol with them, add the dev-only event inspector and a load generator, and check recovery end to end in a browser.
+**Steps:**
+1. `tools/fixtures` (stdlib) starts the real binary and records six scenarios into `web/fixtures/*.json`: the curl walkthrough, a tab opened mid-run, a graceful (SIGTERM) restart, a `kill -9` restart, an in-memory restart, and a real `dropped` ending. Each holds the raw SSE bytes, snapshots marked at byte offsets, and how the stream ended. Before taking the final snapshot, `settle()` waits for a quiet stream and checks nothing arrived after it. `make fixtures` re-records them.
+2. `web/src/data/replay.testutil.ts` replays a fixture through the real parser and reducer. `reducer.test.ts` asserts, as sentences:
+   - every fixture ends with counts exactly equal to the broker's final snapshot;
+   - applying the events in one batch or one by one gives the same state;
+   - the curl demo is right event by event;
+   - the protocol: events at or below the snapshot seq are skipped, a gap marks the queue stale and resyncs it, a duplicate is ignored, and events that arrive before the snapshot are buffered;
+   - restarts: a durable restart keeps the queues; an in-memory restart removes them, or resets one whose seq went backwards;
+   - purity, and the step cap.
+3. Fixing what the fixtures found:
+   - The restart toast claimed "queues came back from disk" even after an in-memory restart. The reducer now records `lastCatchUp` (what was removed or reset), and the toast is worded from it.
+   - A lease expiry no longer counts as the consumer being "seen".
+4. `store.test.ts` covers the store (batching, flush listeners, hidden-tab timer), the ring and `reconnectDelay`. `ConnectionPill.test.ts` covers every phase's label and countdown.
+5. The dev-only event inspector (`EventInspector.tsx`; toggle with the backtick key) adds pause, a text filter, a type filter and counters, over a new `VirtualList` primitive. It is lazy-loaded behind `import.meta.env.DEV`. Grepping confirms the production build contains none of it.
+6. `tools/loadgen` is stdlib only and uses only the public API. It runs producers and consumers with nack and abandon rates. `make load` runs it.
+7. The number ticker sliced a digit mid-roll. Added 1.2em cells and a mask fade.
+8. `web/e2e/recovery.spec.ts` runs against the real binary:
+   - `examples/curl.sh` with the UI open: every queue's on-screen counts equal `GET /v1/queues`.
+   - SIGTERM, then a restart: the pill shows Reconnecting with an "Ns" countdown, then Live, then a "Broker restarted" toast, and the counts equal the API.
+   - The same for `kill -9`.
+   - With no broker, the UI shows the unreachable state.
+   I looked at the screenshots. Reconnecting shows a "2s" countdown with the last known counts. After the restart, the counts match and the toast copy is accurate.
+**Result:**
+- `make gate` green.
+- Go: 931 tests pass (183 top-level), counted from `go test -json`. That is unchanged; the tools have no tests of their own, and the fixtures are their check.
+- Vitest: 138 tests pass, up from 83.
+- Playwright: 5 tests pass (smoke, curl counts, SIGTERM, SIGKILL, unreachable).
+- loadgen with the defaults (4 queues, 800 messages/s, 24 consumers per queue) measured about 2,442 events/s against a durable broker, above the 2,000 events/s budget.
+- Initial JS is 95.6 KB gzipped, plus 3.5 KB CSS.
+**Files:**
+- tools/{fixtures,loadgen}/main.go
+- Makefile
+- web/fixtures/*.json
+- web/src/data/{reducer,state}.ts, {reducer,store}.test.ts, replay.testutil.ts
+- web/src/ui/App.tsx, primitives/{VirtualList.tsx,NumberTicker.module.css}, views/{EventInspector.tsx,ConnectionPill.test.ts}
+- web/e2e/recovery.spec.ts
+- internal/ui/dist (rebuilt)
+- docs/DECISIONS.md
+- journal/{EXECUTION,LEARNINGS}.md
+**Next:** m6.3 Overview and topology: queue cards with sparklines, an SVG node layer and a particle canvas, aggregation above the caps, a reduced-motion version, and wiring the empty state's "Start a simulation".

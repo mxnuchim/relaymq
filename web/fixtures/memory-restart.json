@@ -1,0 +1,84 @@
+{
+  "scenario": "memory-restart",
+  "description": "An in-memory broker (--data-dir memory) with two queues is restarted. It comes back empty, so thumbnails is gone and emails starts again at seq 1: the tab must forget what it saw rather than skip the new events as duplicates.",
+  "recorded_at": "2026-12-04T10:01:14Z",
+  "steps": [
+    {
+      "kind": "stream",
+      "raw": "retry: 2000\n: connected\n\ndata: {\"queue\":\"emails\",\"seq\":1,\"type\":\"published\",\"message_id\":1,\"attempt\":0,\"at\":\"2026-12-04T10:01:12.180707Z\"}\n\ndata: {\"queue\":\"emails\",\"seq\":2,\"type\":\"published\",\"message_id\":2,\"attempt\":0,\"at\":\"2026-12-04T10:01:12.180928Z\"}\n\ndata: {\"queue\":\"emails\",\"seq\":3,\"type\":\"published\",\"message_id\":3,\"attempt\":0,\"at\":\"2026-12-04T10:01:12.181064Z\"}\n\ndata: {\"queue\":\"thumbnails\",\"seq\":1,\"type\":\"published\",\"message_id\":1,\"attempt\":0,\"at\":\"2026-12-04T10:01:12.181265Z\"}\n\ndata: {\"queue\":\"thumbnails\",\"seq\":2,\"type\":\"published\",\"message_id\":2,\"attempt\":0,\"at\":\"2026-12-04T10:01:12.181416Z\"}\n\ndata: {\"queue\":\"thumbnails\",\"seq\":3,\"type\":\"published\",\"message_id\":3,\"attempt\":0,\"at\":\"2026-12-04T10:01:12.181613Z\"}\n\ndata: {\"queue\":\"emails\",\"seq\":4,\"type\":\"received\",\"message_id\":1,\"consumer\":\"w1\",\"attempt\":1,\"lease_deadline\":\"2026-12-04T10:01:42.181767Z\",\"at\":\"2026-12-04T10:01:12.181767Z\"}\n\n: the server is shutting down\n\n",
+      "ended_by": "comment",
+      "marks": [
+        {
+          "offset": 25,
+          "kind": "health",
+          "body": {
+            "started_at": "2026-12-04T10:01:12.170868Z",
+            "status": "ok"
+          }
+        },
+        {
+          "offset": 25,
+          "kind": "snapshot",
+          "body": []
+        }
+      ],
+      "note": "before the restart"
+    },
+    {
+      "kind": "stream",
+      "raw": "retry: 2000\n: connected\n\ndata: {\"queue\":\"emails\",\"seq\":1,\"type\":\"published\",\"message_id\":1,\"attempt\":0,\"at\":\"2026-12-04T10:01:12.532671Z\"}\n\n",
+      "ended_by": "client-closed",
+      "marks": [
+        {
+          "offset": 25,
+          "kind": "health",
+          "body": {
+            "started_at": "2026-12-04T10:01:12.502869Z",
+            "status": "ok"
+          }
+        },
+        {
+          "offset": 25,
+          "kind": "snapshot",
+          "body": [],
+          "note": "an in-memory broker came back empty"
+        },
+        {
+          "offset": 140,
+          "kind": "health",
+          "body": {
+            "started_at": "2026-12-04T10:01:12.502869Z",
+            "status": "ok"
+          }
+        },
+        {
+          "offset": 140,
+          "kind": "snapshot",
+          "body": [
+            {
+              "name": "emails",
+              "config": {
+                "lease_ms": 30000,
+                "max_attempts": 5,
+                "backoff_base_ms": 1000,
+                "backoff_max_ms": 300000,
+                "dedupe_window_ms": 300000,
+                "retention_ms": 600000
+              },
+              "stats": {
+                "ready": 1,
+                "leased": 0,
+                "acked": 0,
+                "dead": 0,
+                "delayed": 0
+              },
+              "seq": 1
+            }
+          ],
+          "note": "final: every event above is folded into these counts"
+        }
+      ],
+      "note": "after the restart"
+    }
+  ]
+}
