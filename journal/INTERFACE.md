@@ -202,3 +202,46 @@ D-002 and D-004 made concrete.
 
 ### D-019 · 2026-12-04 12:45 WAT · PROPOSED · Numbers update at most ten times a second; motion runs every frame
 Under load, every count changes every frame. Text on screen (counts, rates, sparklines, the rail) now re-renders at most every 100ms. The first change after a quiet spell still shows on the next frame, so a single curl publish is instant. The flow canvas still draws every frame. This extends D-012's rule that tickers snap above 10 changes a second: nobody can read numbers faster than that, and re-rendering them was the largest cost in the first frame-rate measurement (see LEARNINGS 2026-12-04 12:45).
+
+### D-020 · 2026-12-04 14:19 WAT · PROPOSED · The queue page
+`#/q/<name>` gives one queue its own page:
+- **Header.** The name in mono. The settings as quiet mono chips (lease, attempts, backoff range, dedupe window, retention), each with a tooltip saying what it means. A thin state bar, and the five broker counts with their glyphs.
+- **"Observed since" notice.** Shown only when the broker counts messages this tab has never seen move. It says when the tab started watching, how many messages that is, and that each appears the moment something happens to it. The notice is informational, not a warning, so it uses no colour.
+- **Tabs.** Messages | Dead letters (with its count). The dead tab is a placeholder until m6.5.
+- **Messages seen.** A virtualized list, newest message first, 36px rows. Each row shows:
+  - the state (glyph in its colour, label in text colour, so the label never depends on colour);
+  - `#id`, `attempt/max`;
+  - the consumer: who holds it now, or muted, who held it last;
+  - the live timer (`lease 4s`, `ready in 53s`);
+  - when it last changed.
+
+  The row ordering is by ID, not by activity, so rows don't jump while being read. State filter chips (a radiogroup) carry counts of the tracked messages.
+- **Consumers seen.** A 300px panel: status dot (working, idle, quiet, as on the flow view), the SIM badge, then acked, nacked and expired counts, dead-on-its-watch, and last seen.
+- **Payloads switch.** A real `role="switch"`; the thumb slides (transform only). It asks the broker for bodies and is remembered.
+
+### D-021 · 2026-12-04 14:19 WAT · PROPOSED · The message drawer
+Clicking a row (or arriving at `#/q/<name>/m/<id>`) opens a drawer from the right. It refines D-006 and D-007:
+- **Shape.** It overlays the page: fixed below the top bar, `min(460px, 42vw)` wide (at least 360px), with a shadow to its left. The selected row stays highlighted with an orange inset edge. It slides in on the gentle spring and fades on a short tween, so it is solid well before the slide settles. It leaves at ⅔ of the medium duration. Switching messages swaps its content in place; the drawer does not leave and re-enter.
+- **Focus.** The heading takes focus on open and on each new message. Escape or the × returns to the list.
+- **"Now".** One sentence on where the message stands, naming the consumer and attempt, with a countdown bar for a lease or a backoff. The bar drains with one linear CSS animation per deadline (transform only), and steps once a second under reduced motion. The sentence and the bar round the same way (up to the second), so they never disagree.
+- **Facts.** Attempt n of max, holder, dedupe key, last change.
+- **"What happened".** The timeline. Each step shows:
+  - a glyph for the state it left the message in;
+  - a short label ("Delivered to worker-2");
+  - the time to the millisecond;
+  - `+delta` from the step before;
+  - the D-007 sentence, which names the scheduled backoff or the lease that was given rather than guessing at durations.
+
+  Notes say plainly when the story starts partway through, when older steps were dropped, or when a disconnect may have left it out of date.
+- **Body.** The JSON when the tab has it. Otherwise it says why not, with a "Show payloads" button when payloads are off.
+- **Unknown message.** It explains what a tab can and cannot know, and links to dead letters.
+
+### D-022 · 2026-12-04 14:19 WAT · PROPOSED · Jump to a message
+A "Jump to message" button sits in the top bar, showing its shortcut (⌘K on a Mac, Ctrl K elsewhere). ⌘K, Ctrl+K, or `/` (when no field has focus) opens a small native `<dialog>` 14vh from the top. It drops in 8px with a slight scale through `@starting-style`; under reduced motion it only fades.
+
+It accepts `42`, `#42`, `emails/42`, `emails#42` or `emails 42`:
+- A bare ID goes to the queue being viewed.
+- From the overview, a bare ID goes to the one queue that has seen it. If several have, it offers a choice, since each queue numbers its own messages.
+- Errors say what was wrong, in the dialog, without closing it.
+
+Escape in the dialog closes only the dialog, never the drawer under it.

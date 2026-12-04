@@ -65,7 +65,7 @@ function Spark({ q, now }: { q: QueueView; now: number }) {
 }
 
 export function QueueCard({ name, index = 0 }: { name: string; index?: number }) {
-  const q = useStore((st) => st.queues.get(name));
+  const q = useStore((st) => st.queues.get(name), [name]);
   const now = useNow(1000);
   if (!q) return null;
   const before = unobservedLeases(q);

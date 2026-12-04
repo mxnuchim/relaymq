@@ -53,7 +53,7 @@ const at = (b: Box, lane: LaneLayout): CSSProperties => ({ left: b.x, top: b.y -
 export function Topology() {
   const reduced = usePrefersReducedMotion();
   const now = useNow(1000);
-  const { lanes, more } = useStore((st) => topologyLanes(st, now), sameLanes, now);
+  const { lanes, more } = useStore((st) => topologyLanes(st, now), [now], sameLanes);
   // Measure the scroll container, never the stage: the stage's min-width
   // comes from the layout, so measuring it would feed the layout's own guess
   // back into itself and never shrink.
@@ -207,9 +207,9 @@ function PublisherNode({ lane, engine }: { lane: LaneLayout; engine: FlowEngine 
 }
 
 function QueueNode({ lane }: { lane: LaneLayout }) {
-  const stats = useStore((st) => st.queues.get(lane.queue)?.stats);
-  const consumers = useStore((st) => st.queues.get(lane.queue)?.consumers.size ?? 0);
-  const syncing = useStore((st) => st.queues.get(lane.queue)?.sync === "resyncing");
+  const stats = useStore((st) => st.queues.get(lane.queue)?.stats, [lane.queue]);
+  const consumers = useStore((st) => st.queues.get(lane.queue)?.consumers.size ?? 0, [lane.queue]);
+  const syncing = useStore((st) => st.queues.get(lane.queue)?.sync === "resyncing", [lane.queue]);
   if (!stats) return null;
   const label = `${lane.queue}: ${stats.ready} ready, ${stats.leased} leased, ${stats.delayed} delayed, ${stats.dead} dead; ${consumers} ${consumers === 1 ? "consumer" : "consumers"} seen. Open the queue.`;
   return (
@@ -245,8 +245,8 @@ function soonestBackoff(st: AppState, queue: string): number | null {
 
 function BackoffTray({ lane }: { lane: LaneLayout }) {
   const now = useNow(1000);
-  const delayed = useStore((st) => st.queues.get(lane.queue)?.stats.delayed ?? 0);
-  const next = useStore((st) => soonestBackoff(st, lane.queue), Object.is, now);
+  const delayed = useStore((st) => st.queues.get(lane.queue)?.stats.delayed ?? 0, [lane.queue]);
+  const next = useStore((st) => soonestBackoff(st, lane.queue), [lane.queue]);
   const secs = next === null ? null : Math.max(0, Math.ceil((next - now) / 1000));
   return (
     <div className={[s.tray, delayed > 0 ? s.trayBusy : ""].join(" ")} style={at(lane.backoff, lane)} title="Messages waiting on a timer: a publish delay, or backoff before a retry">
@@ -261,7 +261,7 @@ function BackoffTray({ lane }: { lane: LaneLayout }) {
 }
 
 function DeadTray({ lane }: { lane: LaneLayout }) {
-  const dead = useStore((st) => st.queues.get(lane.queue)?.stats.dead ?? 0);
+  const dead = useStore((st) => st.queues.get(lane.queue)?.stats.dead ?? 0, [lane.queue]);
   return (
     <a
       className={[s.tray, s.trayDead, dead > 0 ? s.trayDeadBusy : ""].join(" ")}
@@ -280,16 +280,12 @@ function DeadTray({ lane }: { lane: LaneLayout }) {
 
 function ConsumerChip({ queue, id, box, lane }: { queue: string; id: string; box: Box; lane: LaneLayout }) {
   const now = useNow(1000);
-  const leases = useStore((st) => st.queues.get(queue)?.consumers.get(id)?.leases.length ?? 0);
-  const status = useStore(
-    (st) => {
+  const leases = useStore((st) => st.queues.get(queue)?.consumers.get(id)?.leases.length ?? 0, [queue, id]);
+  const status = useStore((st) => {
       const q = st.queues.get(queue);
       const c = q?.consumers.get(id);
       return q && c ? consumerStatus(c, q, now) : "quiet";
-    },
-    Object.is,
-    now,
-  );
+    }, [queue, id, now]);
   const sim = isSimulated(id);
   return (
     <div className={[s.consumer, s[status] ?? ""].join(" ")} style={at(box, lane)} title={`${id}: ${status === "working" ? `holding ${leases} ${leases === 1 ? "lease" : "leases"}` : status === "idle" ? "seen recently, holding nothing" : "not seen for a while"}`}>
@@ -315,7 +311,7 @@ function MoreChip({ lane }: { lane: LaneLayout }) {
     let n = 0;
     if (q) for (const c of q.consumers.values()) if (!shown.has(c.id)) n += c.leases.length;
     return n;
-  });
+  }, [lane.queue, shown]);
   return (
     <div className={[s.consumer, s.moreChip].join(" ")} style={at(more.box, lane)}>
       <span className={s.dot} aria-hidden="true" />

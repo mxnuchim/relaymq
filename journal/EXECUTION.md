@@ -420,3 +420,59 @@ Entry format:
 - m6.4: the queue page, with a virtualized message list, the inspector drawer (timeline and plain-English "why"), the "Observed since" notice, the payloads toggle, and jump-to-ID.
 - "Start a simulation" in the empty state stays unwired until the simulator lands in m6.6.
 - Still owed in m6.7: the full 10-minute soak, and reaching a strict 60fps.
+
+## 2026-12-04 14:19 WAT — m6.4 queue page, message drawer, jump to a message
+**Goal:** Milestone 6 phase 4 (D-006, D-007): the queue page, the message inspector, the "Observed since" notice, the payloads toggle, and jump to a message by ID.
+**Steps:**
+1. `web/src/data/explain.ts`, pure and tested against the recorded curl.sh stream:
+   - a sentence and a label for every step;
+   - a "where it stands now" sentence;
+   - `formatDuration` and `formatClock`;
+   - `lastConsumer`;
+   - `wholeSeconds`, one rounding rule shared by every countdown.
+   The sentences name the scheduled backoff and the lease that was given, not the measured gaps: an earlier draft's "held it for 1.7s" and "backoff ended after 825ms" were true but misleading.
+2. New selectors:
+   - `trackedCounts`;
+   - `messagesByIdDesc`, a stable order, so rows don't jump while being read;
+   - `unseenMessages`;
+   - `ago`.
+3. `Countdown`, a drain bar: one CSS animation per deadline, transform only, stepped once a second under reduced motion.
+4. `MessageDrawer`: the Now box, facts, the "What happened" timeline and the body. It also handles the unknown-message state, heading focus on open, and closing on Escape.
+5. `QueuePage`:
+   - the header (settings chips, state bar, counts, the payloads switch);
+   - the "Observed since" notice;
+   - the Messages | Dead letters tabs (dead is a placeholder until m6.5);
+   - the filter chips and the virtualized list;
+   - the consumers panel;
+   - the drawer.
+6. `web/src/data/jump.ts` (16 tests on real fixtures, including two queues whose IDs overlap) and the `JumpTo` dialog (⌘K, Ctrl+K or `/`). The app routes `#/q/...` to the queue page.
+7. `web/e2e/queue.spec.ts` runs curl.sh against a real broker. It follows message 2's whole story (nack, backoff, redelivery, dead letter, requeue, ack), the abandoned message's expired lease, and the scheduled message's countdown. It also covers the filter chips, Escape, jump-to by bare ID and by `queue/ID`, a bad ID, opening a row with only the keyboard, and an unknown queue. Screenshots at 1280, 1440 and 1920 px.
+8. Fixes found by that test and by reviewing the screenshots:
+   - **`useStore` showed stale values whenever a selector read a prop.** On an unknown queue's page it showed the previous queue. It now takes a deps array, checked by `react-hooks/exhaustive-deps`. All call sites were updated, and a jsdom test was added. In LEARNINGS.
+   - **The countdown bar jumped each second,** because its animation's inputs were recomputed. They are now frozen per deadline. In LEARNINGS.
+   - **The drawer's fade rode the slow spring** and looked translucent. The fade is now a short tween.
+   - **The Now line said 53s while the bar said 54s.** Both now use one rounding rule.
+   - **Finished messages showed no consumer.** The row and the Now line now name who held it last.
+   - **The consumer column stretched across a 1920px screen.** It is now capped.
+   - **The shortcut hint said ⌘K everywhere.** It now says Ctrl K off a Mac.
+   - **The fixture loader broke under jsdom.** In LEARNINGS.
+**Result:**
+- `make gate` green (exit 0).
+- Go: 931 tests pass, counted from `go test -json`; unchanged.
+- Vitest: 216 tests pass, up from 176.
+- Playwright: 9 tests pass, up from 8.
+- Initial JS is 112.5 KB gzipped (budget 150), up from 104.9.
+- Screenshots reviewed: the drawer at 1280, 1440 and 1920, the countdown, and the jump-to error.
+**Files:**
+- web/src/data/{explain,jump}.ts and their tests, web/src/data/{selectors.ts,replay.testutil.ts}
+- web/src/ui/primitives/Countdown.{tsx,module.css}
+- web/src/ui/views/{QueuePage,MessageDrawer,JumpTo}.{tsx,module.css}
+- web/src/ui/{App.tsx,live.ts,live.test.tsx}, and every `useStore` caller
+- web/eslint.config.js, web/e2e/queue.spec.ts
+- internal/ui/dist (rebuilt)
+- journal/{EXECUTION,LEARNINGS,INTERFACE}.md
+**Next:**
+- m6.5, dead letters:
+  - a paged list (`limit` and `after`);
+  - bodies on demand;
+  - optimistic requeue that rolls back with a toast.

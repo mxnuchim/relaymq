@@ -11,7 +11,7 @@ import s from "./Overview.module.css";
 const order: MsgState[] = ["ready", "leased", "delayed", "acked", "dead"];
 
 function Totals() {
-  const t = useStore(totals, (a, b) => a.ready === b.ready && a.leased === b.leased && a.delayed === b.delayed && a.acked === b.acked && a.dead === b.dead);
+  const t = useStore(totals, [], (a, b) => a.ready === b.ready && a.leased === b.leased && a.delayed === b.delayed && a.acked === b.acked && a.dead === b.dead);
   return (
     <dl className={s.totals} aria-label="Messages across every queue">
       {order.map((k) => (
@@ -30,12 +30,12 @@ function Totals() {
 }
 
 export function Overview() {
-  const names = useStore(queueNames, shallowArrayEqual);
+  const names = useStore(queueNames, [], shallowArrayEqual);
   const consumers = useStore((st) => {
     let n = 0;
     for (const q of st.queues.values()) n += q.consumers.size;
     return n;
-  });
+  }, []);
   return (
     <div className={s.page}>
       <header className={s.header}>

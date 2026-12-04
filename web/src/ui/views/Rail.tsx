@@ -6,7 +6,7 @@ import { StateBar } from "./StateBar";
 import s from "./Rail.module.css";
 
 function RailItem({ name, active }: { name: string; active: boolean }) {
-  const q = useStore((st) => st.queues.get(name));
+  const q = useStore((st) => st.queues.get(name), [name]);
   if (!q) return null;
   const st = q.stats;
   const waiting = st.ready + st.delayed;
@@ -31,10 +31,10 @@ function RailItem({ name, active }: { name: string; active: boolean }) {
 }
 
 export function Rail() {
-  const names = useStore(queueNames, shallowArrayEqual);
+  const names = useStore(queueNames, [], shallowArrayEqual);
   const route = useRoute();
-  const observed = useStore((st) => st.openedAt);
-  const phase = useStore((st) => st.conn.phase);
+  const observed = useStore((st) => st.openedAt, []);
+  const phase = useStore((st) => st.conn.phase, []);
   return (
     <nav aria-label="Queues" style={{ display: "contents" }}>
       <div className={s.section}>

@@ -105,3 +105,40 @@ export function tracksByState(q: QueueView, filter: MsgState | "all"): MessageTr
 }
 
 export const isSimulated = (consumer: string) => consumer.startsWith("sim-");
+
+/** How many tracked messages are in each state. */
+export function trackedCounts(q: QueueView): Record<MsgState | "all", number> {
+  const out = { all: 0, ready: 0, leased: 0, delayed: 0, acked: 0, dead: 0 };
+  for (const t of q.messages.values()) {
+    out.all++;
+    out[t.state]++;
+  }
+  return out;
+}
+
+/** Tracked messages in one state (or all), newest message first. Stable as messages move. */
+export function messagesByIdDesc(q: QueueView, filter: MsgState | "all"): MessageTrack[] {
+  const out: MessageTrack[] = [];
+  for (const t of q.messages.values()) if (filter === "all" || t.state === filter) out.push(t);
+  return out.sort((a, b) => b.id - a.id);
+}
+
+/**
+ * Messages the broker counts but this tab has never seen move: they were
+ * last touched before the tab opened (or before it reconnected). Acked
+ * messages are left out, since the broker forgets them on its own schedule.
+ */
+export function unseenMessages(q: QueueView): number {
+  const c = trackedCounts(q);
+  const s = q.stats;
+  return Math.max(0, s.ready - c.ready) + Math.max(0, s.leased - c.leased) + Math.max(0, s.delayed - c.delayed) + Math.max(0, s.dead - c.dead);
+}
+
+/** "just now", "4s ago", "3m ago". */
+export function ago(ms: number, now: number): string {
+  const d = now - ms;
+  if (d < 1000) return "just now";
+  if (d < 60_000) return `${Math.floor(d / 1000)}s ago`;
+  if (d < 3_600_000) return `${Math.floor(d / 60_000)}m ago`;
+  return `${Math.floor(d / 3_600_000)}h ago`;
+}

@@ -38,7 +38,7 @@ function Panel({ icon, tone, title, children }: { icon: IconName; tone: string; 
 const muted = { color: "var(--text-muted)", maxWidth: 460 } as const;
 
 export function Unreachable() {
-  const retryAt = useStore((s) => s.conn.retryAt);
+  const retryAt = useStore((s) => s.conn.retryAt, []);
   const now = useNow(250);
   const secs = retryAt ? Math.max(0, Math.ceil((retryAt - now) / 1000)) : 0;
   return (

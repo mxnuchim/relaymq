@@ -50,8 +50,8 @@ export function describeConnection(c: Connection, now: number, everLive: boolean
 }
 
 export function ConnectionPill() {
-  const conn = useStore((st) => st.conn);
-  const everLive = useStore((st) => st.conn.liveSince !== undefined);
+  const conn = useStore((st) => st.conn, []);
+  const everLive = useStore((st) => st.conn.liveSince !== undefined, []);
   const now = useNow(conn.retryAt ? 250 : 1000);
   const v = describeConnection(conn, now, everLive);
   const [open, setOpen] = useState(false);
@@ -90,7 +90,7 @@ export function ConnectionPill() {
     };
   }, [open]);
 
-  const counters = useStore((st) => st.counters);
+  const counters = useStore((st) => st.counters, []);
   const fmt = (t?: number) => (t ? new Date(t).toLocaleTimeString() : "—");
 
   return (

@@ -8,6 +8,8 @@ import { store, useNow, useStore } from "./live";
 import { eventRate } from "../data/selectors";
 import { Connecting, NoQueues, Unreachable } from "./views/States";
 import { Overview } from "./views/Overview";
+import { QueuePage } from "./views/QueuePage";
+import { JumpTo } from "./views/JumpTo";
 import { Icon } from "./primitives/Icon";
 import { Button } from "./primitives/Button";
 import { NumberTicker } from "./primitives/NumberTicker";
@@ -48,7 +50,7 @@ function Brand() {
 
 function Rate() {
   const now = useNow(1000);
-  const rate = useStore((st) => Math.round(eventRate(st, now)));
+  const rate = useStore((st) => Math.round(eventRate(st, now)), [now]);
   return (
     <span className={s.rate} title="Events per second, all queues, last 3 seconds">
       <NumberTicker value={rate} />
@@ -101,16 +103,17 @@ function useRestartNotice() {
 
 function Main({ onSimulate }: { onSimulate: () => void }) {
   const route = useRoute();
-  const phase = useStore((st) => st.conn.phase);
-  const everLive = useStore((st) => st.conn.liveSince !== undefined);
-  const attempt = useStore((st) => st.conn.attempt);
-  const queueCount = useStore((st) => st.queues.size);
+  const phase = useStore((st) => st.conn.phase, []);
+  const everLive = useStore((st) => st.conn.liveSince !== undefined, []);
+  const attempt = useStore((st) => st.conn.attempt, []);
+  const queueCount = useStore((st) => st.queues.size, []);
 
   if (!everLive) {
     if (phase === "reconnecting" || attempt > 0) return <Unreachable />;
     return <Connecting />;
   }
-  if (queueCount === 0 && route.name === "overview") return <NoQueues onSimulate={onSimulate} />;
+  if (route.name === "queue") return <QueuePage queue={route.queue} tab={route.tab} message={route.message} />;
+  if (queueCount === 0) return <NoQueues onSimulate={onSimulate} />;
   return <Overview />;
 }
 
@@ -134,6 +137,7 @@ export function App() {
           <Brand />
           <Crumbs />
           <span className={s.spacer} />
+          <JumpTo />
           <Rate />
           <Button variant="primary" size="sm" onClick={() => setSimOpen(true)}>
             <Icon name="flask" size={14} /> Simulate

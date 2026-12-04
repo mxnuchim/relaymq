@@ -315,3 +315,18 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** One e2e run failed with `page.goto` waiting 147s for the load event. The trace showed the HTML served in 3ms and the CSS and JS requests never answered.
 **Learning:** The broker was not at fault: 400 concurrent asset requests against a fresh binary all answered in under a second. The same suite passed in 33s right after. The machine's load average was 9 at the time.
 **Rule going forward:** Before debugging a hung e2e page, check the trace's network log and hit the server directly. Do not run perf measurements and other heavy work at the same time.
+
+## 2026-12-04 14:19 WAT — [web] A cached selector that reads a prop keeps showing the old prop's value
+**Context:** The queue e2e test opened `#/q/no-such-queue` right after viewing a real queue. The page kept the real queue's name, counts and messages. Earlier, switching the drawer from message #3 to #5 showed #3's "Done" for a moment, then went blank.
+**Learning:** `useStore` caches a selector's result until the store's state object changes. `useStore((st) => st.queues.get(queue))` closes over the `queue` prop. When only the prop changes, the state hasn't, so the cache returned the old queue. Its optional `key` argument existed for exactly this, but nothing made anyone pass it. Fourteen call sites read a prop or the time, and only three passed a key. One more stale value was in the top bar's events/s, which only updated when the store did.
+**Rule going forward:** `useStore(select, deps, isEqual?)` takes a deps array, like `useMemo`. ESLint checks it: `react-hooks/exhaustive-deps` with `additionalHooks: "^useStore$"`. I checked that the rule fails a missing `queue`. Any new store hook that caches on state must take deps in the second position, so the lint rule can see them.
+
+## 2026-12-04 14:19 WAT — [web] Changing a running CSS animation's duration or keyframe variable makes it jump
+**Context:** The lease and backoff countdown bars each drain with one linear CSS animation. Its `--from` (the fraction left) and `animation-duration` (the time left) were recomputed on every one-second render.
+**Learning:** When a running animation's duration changes, the browser recomputes its progress as elapsed time over the new duration. When a custom property used in its keyframes changes, the keyframes change under it. Either way the bar jumps once a second.
+**Rule going forward:** Freeze an animation's inputs when it mounts (`useState(() => …)`), and key the element on what should restart it (here, the deadline).
+
+## 2026-12-04 14:19 WAT — [web] Under vitest's jsdom environment, `import.meta.url` is not a `file:` URL
+**Context:** The first component test that loaded a recorded fixture failed with `ENOENT: /fixtures/late-join.json`.
+**Learning:** `new URL("../../fixtures/x.json", import.meta.url)` works in the node environment. Under jsdom, the module URL resolves against the jsdom page, so the path loses its directory.
+**Rule going forward:** Test helpers resolve files from `process.cwd()` (vitest's root, `web/`), not from `import.meta.url`.

@@ -25,7 +25,7 @@ export default function EventInspector({ onClose }: { onClose: () => void }) {
   const [filter, setFilter] = useState("");
   const [type, setType] = useState<EventType | "">("");
   const tick = useNow(250); // re-read the ring four times a second
-  const counters = useStore((s) => s.counters);
+  const counters = useStore((s) => s.counters, []);
 
   const live = useMemo(() => {
     void tick;

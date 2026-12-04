@@ -13,6 +13,9 @@ export default tseslint.config(
     plugins: { "react-hooks": reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
+      // useStore's selector is checked like useMemo's: every prop or local it
+      // reads must be in its deps, or it shows a stale value.
+      "react-hooks/exhaustive-deps": ["error", { additionalHooks: "^useStore$" }],
       // `any` needs a comment saying why: disable this rule on that line.
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-non-null-assertion": "off",

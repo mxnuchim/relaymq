@@ -40,24 +40,29 @@ export function setShowPayloads(on: boolean): void {
  * new array does not re-render on every unrelated flush as long as `isEqual`
  * says the result is the same.
  */
-export function useStore<T>(select: (s: AppState) => T, isEqual: (a: T, b: T) => boolean = Object.is, key?: unknown): T {
-  // `key` is for selectors that also read something outside the state, such
-  // as the time: a new key re-runs the selector even if the state is the same.
-  const cache = useRef<{ state: AppState; key: unknown; value: T } | null>(null);
+export function useStore<T>(select: (s: AppState) => T, deps: readonly unknown[], isEqual: (a: T, b: T) => boolean = Object.is): T {
+  // `deps` lists everything the selector reads besides the state (a prop, the
+  // time), as with useMemo: a change re-runs it even if the state is the
+  // same. Leaving one out shows the previous value: a page for one queue
+  // would keep showing another's (LEARNINGS 2026-12-04). It comes second so
+  // react-hooks/exhaustive-deps checks it (eslint.config.js, additionalHooks).
+  const cache = useRef<{ state: AppState; deps: readonly unknown[]; value: T } | null>(null);
   const get = () => {
     const state = store.getState();
     const c = cache.current;
-    if (c && c.state === state && Object.is(c.key, key)) return c.value;
+    if (c && c.state === state && sameDeps(c.deps, deps)) return c.value;
     const value = select(state);
     if (c && isEqual(c.value, value)) {
-      cache.current = { state, key, value: c.value };
+      cache.current = { state, deps, value: c.value };
       return c.value;
     }
-    cache.current = { state, key, value };
+    cache.current = { state, deps, value };
     return value;
   };
   return useSyncExternalStore(store.subscribe, get, get);
 }
+
+const sameDeps = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
 
 export const shallowArrayEqual = <T,>(a: readonly T[], b: readonly T[]) =>
   a.length === b.length && a.every((x, i) => Object.is(x, b[i]));

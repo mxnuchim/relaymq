@@ -3,6 +3,7 @@
 // the actions the live client would have dispatched, in the order it would
 // have dispatched them.
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { endReasonOf, SSEParser, type EndReason } from "./sse";
 import { isWireEvent, type QueueSnapshot, type WireEvent } from "./types";
 import type { Action } from "./reducer";
@@ -27,7 +28,9 @@ export interface Fixture {
 }
 
 export function loadFixture(name: string): Fixture {
-  return JSON.parse(readFileSync(new URL(`../../fixtures/${name}.json`, import.meta.url), "utf8")) as Fixture;
+  // Resolved from vitest's root (web/), not import.meta.url: under the jsdom
+  // environment import.meta.url is not a file: URL.
+  return JSON.parse(readFileSync(resolve(process.cwd(), "fixtures", `${name}.json`), "utf8")) as Fixture;
 }
 
 export interface Replay {
