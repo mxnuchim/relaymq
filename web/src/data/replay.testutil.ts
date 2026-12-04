@@ -10,7 +10,8 @@ import type { Action } from "./reducer";
 
 export interface FixtureMark {
   offset: number;
-  kind: "snapshot" | "health";
+  /** dead-page and requeue are API answers the dead-letters fixture recorded. */
+  kind: "snapshot" | "health" | "dead-page" | "requeue";
   body: unknown;
   note?: string;
 }
@@ -42,6 +43,8 @@ export interface Replay {
   ends: (EndReason | "client-closed")[];
   /** Every event, in arrival order. */
   events: WireEvent[];
+  /** Other API answers, each with how many events had arrived before it. */
+  api: { afterEvents: number; kind: "dead-page" | "requeue"; body: unknown; note?: string }[];
 }
 
 /**
@@ -52,7 +55,7 @@ export interface Replay {
  * [] drops it (a gap), [e, e] repeats it (a duplicate).
  */
 export function replay(fx: Fixture, transform?: (e: WireEvent, stream: number) => WireEvent[]): Replay {
-  const out: Replay = { actions: [], finals: [], ends: [], events: [] };
+  const out: Replay = { actions: [], finals: [], ends: [], events: [], api: [] };
   let clock = 0;
   const enc = new TextEncoder();
   const dec = new TextDecoder();
@@ -93,6 +96,8 @@ export function replay(fx: Fixture, transform?: (e: WireEvent, stream: number) =
       if (m.kind === "health") {
         const h = m.body as { started_at?: string };
         if (h.started_at) out.actions.push({ type: "conn/health", at: clock, startedAt: h.started_at });
+      } else if (m.kind === "dead-page" || m.kind === "requeue") {
+        out.api.push({ afterEvents: out.events.length, kind: m.kind, body: m.body, note: m.note });
       } else {
         snapshotsSeen++;
         const qs = m.body as QueueSnapshot[];

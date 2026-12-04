@@ -245,3 +245,27 @@ It accepts `42`, `#42`, `emails/42`, `emails#42` or `emails 42`:
 - Errors say what was wrong, in the dialog, without closing it.
 
 Escape in the dialog closes only the dialog, never the drawer under it.
+
+### D-023 · 2026-12-04 16:15 WAT · PROPOSED · The dead-letters tab
+`#/q/<name>/dead` lists the queue's dead letters from the broker's own listing. It does not use the event stream, which never saw messages that died before the tab opened.
+- **Header.** "Dead letters" with the live count, in the dead colour when above zero and muted at zero. One line explains what lands here ("when all N attempts failed", or "its only attempt") and what requeue does ("back as ready, with its attempts starting over").
+- **Rows,** 40px, oldest first: the broker's order and its paging cursor. Each row shows:
+  - the dead glyph;
+  - `#id`, linking to what the tab saw happen to the message;
+  - the cause in words ("nacked on its last attempt", "lease ran out on its last attempt");
+  - the attempts;
+  - the dedupe key, if any;
+  - how long ago it died (the exact time in a tooltip);
+  - a ghost **Body** disclosure (`aria-expanded`) and a **Requeue** button.
+- **Paging.** 50 a page. "Showing N of total" and "Load 50 more" sit in the footer, and a failed load says so there, keeping what is shown.
+- **Bodies on demand.** Opening a row fetches its page with `include_bodies=true`, from that row onward, and caches every body it returns. Bodies never change, so the cache survives a reload of the list.
+- **Live.** A `dead_lettered` event adds its row; a `requeued` event, from anyone, removes it. A reconnect or broker restart reloads from the first page.
+- **Requeue is optimistic.** The row leaves at once: it fades and slides 32px right, toward "ready", at ⅔ of the medium duration, then the rows below close the gap with a layout (transform) animation, so one thing moves at a time. Then:
+  - **The broker refuses:** the row comes back where it was, and an error toast says why and that it is still dead.
+  - **The broker answers `409 not_dead`** (someone else requeued it first): the row stays gone, and an info toast says it was already requeued.
+  - **Keyboard focus:** it moves to the next row's Requeue button (or the previous row's, or the heading), so a keyboard user can requeue down the list.
+  - **Announced** through the throttled live region.
+- **Empty.** A green check, "No dead letters in {queue}", one sentence on what would land here, and the same listing as a copyable `curl`.
+- **Loading.** Three placeholder rows that breathe in opacity, still under reduced motion.
+- **Not offered:** "Requeue all". There is no broker endpoint for it, and doing it row by row from the browser would be slow and could only partly succeed.
+- **"Observed since" notice:** shown on the Messages tab only. It is about the list of messages this tab has seen; the dead-letters list comes from the broker and is complete.

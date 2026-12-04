@@ -13,6 +13,7 @@
 //	restart-kill9    the same with SIGKILL
 //	memory-restart   an in-memory broker restarted: its history and numbering are gone
 //	dropped          a viewer that stops reading is disconnected by the broker
+//	dead-letters     many messages die; the dead-letter pages, a requeue and a refused second requeue
 //
 // Standard library only.
 package main
@@ -70,7 +71,7 @@ type Step struct {
 // Mark is a response that arrived while a stream was open.
 type Mark struct {
 	Offset int             `json:"offset"`
-	Kind   string          `json:"kind"` // "snapshot" or "health"
+	Kind   string          `json:"kind"` // "snapshot", "health", "dead-page" or "requeue"
 	Body   json.RawMessage `json:"body"`
 	Note   string          `json:"note,omitempty"`
 }
@@ -91,6 +92,7 @@ func main() {
 		{"restart-kill9", func(ctx context.Context) (*Fixture, error) { return restart(ctx, "restart-kill9", syscall.SIGKILL) }},
 		{"memory-restart", memoryRestart},
 		{"dropped", dropped},
+		{"dead-letters", deadLetters},
 	}
 	ctx := context.Background()
 	for _, s := range scenarios {
@@ -681,4 +683,94 @@ func dropped(ctx context.Context) (*Fixture, error) {
 		Description: "A viewer that stopped reading during a burst is disconnected by the broker with a ': dropped:' comment, then reconnects and resyncs from a snapshot. Events between the drop and the reconnect are never seen; the snapshot accounts for them.",
 		Steps:       []Step{first, s2.step("after reconnecting")},
 	}, nil
+}
+
+// deadLetters records what the dead-letters tab works from: a queue where
+// many messages die, the broker's paged listing of them (without bodies, then
+// the first page again with bodies), a requeue, and a second requeue of the
+// same message, which the broker refuses because it is no longer dead.
+func deadLetters(ctx context.Context) (*Fixture, error) {
+	b, err := newBroker(false)
+	if err != nil {
+		return nil, err
+	}
+	defer b.close()
+	s, err := openStream(b, "?include_bodies=true")
+	if err != nil {
+		return nil, err
+	}
+	if err := snapshotInto(s, b, "the tab's first snapshot: nothing exists yet"); err != nil {
+		return nil, err
+	}
+	// Most deliveries fail and each message gets two attempts, so well over
+	// one page of messages dies within a few seconds.
+	if err := b.load(ctx, "-prefix", "dl", "-queues", "1", "-rate", "150", "-consumers", "8", "-for", "3s",
+		"-nack", "0.7", "-abandon", "0", "-max-attempts", "2"); err != nil {
+		return nil, err
+	}
+	if err := settle(s, b); err != nil {
+		return nil, err
+	}
+
+	type idsPage struct {
+		Messages []struct {
+			ID uint64 `json:"id"`
+		} `json:"messages"`
+		NextAfter uint64 `json:"next_after"`
+	}
+	page := func(query, note string) (idsPage, error) {
+		var p idsPage
+		data, err := b.call("GET", "/v1/queues/dl-0/dead"+query, "", 200)
+		if err != nil {
+			return p, err
+		}
+		s.mark("dead-page", data, query+": "+note)
+		return p, json.Unmarshal(data, &p)
+	}
+	first, err := page("?limit=50", "the first page")
+	if err != nil {
+		return nil, err
+	}
+	if first.NextAfter == 0 || len(first.Messages) == 0 {
+		return nil, fmt.Errorf("expected more than one page of dead letters, got %d with next_after %d", len(first.Messages), first.NextAfter)
+	}
+	if _, err := page(fmt.Sprintf("?limit=50&after=%d", first.NextAfter), "the second page"); err != nil {
+		return nil, err
+	}
+	if _, err := page("?limit=50&include_bodies=true", "the first page again, with bodies"); err != nil {
+		return nil, err
+	}
+
+	id := first.Messages[0].ID
+	requeue := func(want int, note string) error {
+		path := fmt.Sprintf("/v1/queues/dl-0/dead/%d/requeue", id)
+		data, err := b.call("POST", path, "", want)
+		if err != nil {
+			return err
+		}
+		body, _ := json.Marshal(map[string]any{"id": id, "status": want, "response": json.RawMessage(orNull(data))})
+		s.mark("requeue", body, note)
+		return nil
+	}
+	if err := requeue(204, "requeued: the requeued event follows"); err != nil {
+		return nil, err
+	}
+	if err := requeue(409, "requeued again: refused, it is no longer dead"); err != nil {
+		return nil, err
+	}
+	if err := settle(s, b); err != nil {
+		return nil, err
+	}
+	s.close()
+	return &Fixture{
+		Description: "A queue where 70% of deliveries are nacked with two attempts each, so over a hundred messages die. Then the broker's dead-letter pages (50 a page, without and with bodies), one requeue, and a second requeue of the same message, refused with 409 not_dead.",
+		Steps:       []Step{s.step("dead-page and requeue marks are API answers, placed where they arrived in the stream")},
+	}, nil
+}
+
+func orNull(b []byte) []byte {
+	if len(bytes.TrimSpace(b)) == 0 {
+		return []byte("null")
+	}
+	return b
 }

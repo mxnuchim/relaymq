@@ -330,3 +330,27 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** The first component test that loaded a recorded fixture failed with `ENOENT: /fixtures/late-join.json`.
 **Learning:** `new URL("../../fixtures/x.json", import.meta.url)` works in the node environment. Under jsdom, the module URL resolves against the jsdom page, so the path loses its directory.
 **Rule going forward:** Test helpers resolve files from `process.cwd()` (vitest's root, `web/`), not from `import.meta.url`.
+
+## 2026-12-04 16:15 WAT — [web] AnimatePresence `mode="popLayout"` breaks under our CSP, and the exit never finishes
+**Context:** In the dead-letters e2e test, a requeued row left the accessibility tree but its element stayed in the DOM, so `toHaveCount(0)` timed out. Once the hang was fixed, the console showed "Applying inline style violates … style-src 'self'".
+**Learning:** `popLayout` takes the leaving element out of flow by injecting a `<style>` element with its measured size and position. The page's Content Security Policy (`style-src 'self'`, set by the Go server) blocks injected style elements. Setting `element.style` from script is CSSOM and allowed, so ordinary Motion animations are fine. `popLayout` also needs its direct child to forward a ref to the DOM node; a function component that drops `ref` (a plain prop in React 19) leaves the measurement empty.
+**Rule going forward:** Don't use `mode="popLayout"`. Use the default mode with `layout` on the siblings: the row leaves first, then the gap closes with transform animation. Every e2e test asserts no console errors, which is how CSP violations surface.
+
+## 2026-12-04 16:15 WAT — [web] Playwright's `getByRole` name matching is a substring match
+**Context:** `getByRole("button", { name: "Requeue message 4" })` found nothing usable on a page that also had "Requeue message 40" to "49".
+**Learning:** A string `name` matches case-insensitively as a substring unless `exact: true` is given. Scoped locators (inside one row) hid this until a page-wide lookup was made.
+**Rule going forward:** Page-wide role lookups by a name that ends in a number use `exact: true`, or are scoped to the row's test id.
+
+## 2026-12-04 16:15 WAT — [web] The broker emits an event before it answers the request that caused it
+**Context:** A test folded the recorded stream "up to the requeue's 204" and expected the requeued message to still be dead. It was already gone.
+**Learning:** The broker publishes `requeued` on the queue's goroutine before the HTTP handler writes 204. So a stream reader can see the event before the requester sees its answer. The UI must handle both orders: event first, then answer; or answer first, then event. The dead-letter reducer is tested for both.
+**Rule going forward:** In fixtures, line API answers up with the moment a request was sent (the mark before it), not the moment it was answered. In the UI, an action's answer and its event may arrive in either order.
+
+## 2026-12-04 16:15 WAT — [env] A laptop asleep on battery looks exactly like a hung test run
+**Context:** Several e2e runs this afternoon "hung" for 5 to 37 minutes at about 0% CPU, before any test started. Once, tests failed with "broker did not start". I suspected macOS checking new binaries (syspolicyd), then `go build`. Timing global setup's steps put 1,149.88s on `go build ./cmd/relaymq`, which takes about 1s from a shell.
+**Learning:** `pmset -g log` showed the Mac on battery, entering sleep at 15:50:31 for 1,154 seconds. Every process stops, so wall-clock time passes while nothing runs. A foreground `sleep 20` also "took" over 2 minutes. The m6.3 entry "A headless Chromium stall under heavy machine load" (12:45) was very likely the same thing. This supersedes its explanation.
+**Rule going forward:**
+- Run long unattended commands (the gate, e2e, perf) under `caffeinate -i`.
+- When a run is slow at near-zero CPU, check `pmset -g log | grep -E " Sleep | Wake "` before debugging code.
+- e2e global setup logs each step's wall time to `web/.stale-check/e2e/setup.log`, and warns past 30s.
+- Never record performance numbers from a run that spanned a sleep.

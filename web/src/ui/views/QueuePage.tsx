@@ -15,6 +15,7 @@ import { VirtualList } from "../primitives/VirtualList";
 import { laneFor } from "../topology/select";
 import { StateBar } from "./StateBar";
 import { MessageDrawer } from "./MessageDrawer";
+import { DeadLetters } from "./DeadLetters";
 import s from "./QueuePage.module.css";
 
 type Filter = MsgState | "all";
@@ -23,7 +24,7 @@ function configChips(c: QueueConfig): { label: string; hint: string }[] {
   const off = (v: number) => v < 0;
   return [
     { label: `lease ${formatDuration(c.lease_ms)}`, hint: "How long a consumer has to ack before the message is taken back" },
-    { label: `${c.max_attempts} attempts`, hint: "Deliveries before a message is dead-lettered" },
+    { label: `${c.max_attempts} ${c.max_attempts === 1 ? "attempt" : "attempts"}`, hint: "Deliveries before a message is dead-lettered" },
     { label: `backoff ${formatDuration(c.backoff_base_ms)}–${formatDuration(c.backoff_max_ms)}`, hint: "Wait before a retry: doubles each attempt, capped, with jitter" },
     { label: off(c.dedupe_window_ms) ? "no dedupe" : `dedupe ${formatDuration(c.dedupe_window_ms)}`, hint: "How long a dedupe_key is remembered" },
     { label: off(c.retention_ms) ? "acked kept forever" : `acked kept ${formatDuration(c.retention_ms)}`, hint: "How long the broker keeps an acked message" },
@@ -215,16 +216,6 @@ function Consumers({ q }: { q: QueueView }) {
   );
 }
 
-function DeadTabPlaceholder({ q }: { q: QueueView }) {
-  return (
-    <section className={s.messages}>
-      <p className={s.empty}>
-        {q.stats.dead.toLocaleString()} dead {q.stats.dead === 1 ? "letter" : "letters"} in {q.name}.
-      </p>
-    </section>
-  );
-}
-
 export function QueuePage({ queue, tab, message }: { queue: string; tab: "messages" | "dead"; message?: number }) {
   const q = useStore((st) => st.queues.get(queue), [queue]);
   if (!q)
@@ -238,7 +229,8 @@ export function QueuePage({ queue, tab, message }: { queue: string; tab: "messag
   return (
     <div className={s.page}>
       <Header q={q} />
-      <ObservedNotice q={q} />
+      {/* About the Messages list only: the dead-letters tab reads the broker's own listing. */}
+      {tab === "messages" && <ObservedNotice q={q} />}
       <nav className={s.tabs} aria-label="Queue sections">
         <a href={href({ name: "queue", queue, tab: "messages" })} aria-current={tab === "messages" ? "page" : undefined}>
           Messages
@@ -248,7 +240,7 @@ export function QueuePage({ queue, tab, message }: { queue: string; tab: "messag
         </a>
       </nav>
       <div className={s.body}>
-        {tab === "messages" ? <Messages q={q} selected={message} /> : <DeadTabPlaceholder q={q} />}
+        {tab === "messages" ? <Messages q={q} selected={message} /> : <DeadLetters q={q} />}
         <Consumers q={q} />
       </div>
       <AnimatePresence>{message !== undefined && <MessageDrawer key="drawer" queue={queue} id={message} />}</AnimatePresence>

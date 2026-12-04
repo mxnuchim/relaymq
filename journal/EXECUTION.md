@@ -476,3 +476,75 @@ Entry format:
   - a paged list (`limit` and `after`);
   - bodies on demand;
   - optimistic requeue that rolls back with a toast.
+
+## 2026-12-04 16:15 WAT — m6.5 dead letters: paged, live, bodies on demand, optimistic requeue
+**Goal:** Milestone 6 phase 5: the dead-letters tab. It shows the broker's listing, paged with `limit` and `after`; bodies on demand, cached; and an optimistic requeue that rolls back with a toast.
+**Steps:**
+1. **A recorded `dead-letters` fixture** (`tools/fixtures`). 70% of deliveries are nacked, with two attempts each, so 133 messages die. It records:
+   - the broker's dead-letter pages (50 per page, without bodies, then with bodies);
+   - one requeue (204);
+   - a second requeue of the same message (409 `not_dead`), each placed where it arrived in the stream.
+
+   The test helper `replay` now returns these API answers alongside the events.
+2. **`web/src/data/dead.ts`**, a pure reducer that covers:
+   - pages merged by ID;
+   - live `dead_lettered` and `requeued` events, from anyone;
+   - a `gone` set, so a page read before a requeue cannot resurrect the row;
+   - optimistic requeue with rollback, correct in either order of event and answer;
+   - a bodies cache that survives a reset.
+
+   It has 25 tests, all on the recording.
+3. **`DeadLetters.tsx`.** Each row shows:
+   - the cause in words;
+   - attempts and dedupe key;
+   - time since it died;
+   - a Body disclosure;
+   - Requeue.
+
+   Around the rows:
+   - "Load 50 more";
+   - live arrivals;
+   - toasts for refusals and for "already requeued";
+   - keyboard focus that moves to the next row after a requeue;
+   - empty, error and loading states.
+
+   The queue page's dead tab now renders it.
+4. **`web/e2e/dead.spec.ts`** runs against a real broker. It kills exactly 130 messages through the API, rather than a timed load, and then checks:
+   - paging and bodies;
+   - a real requeue, followed through to the broker's count;
+   - a forced 500 that rolls the row back;
+   - a real 409 race (the message requeued out of band mid-request);
+   - focus after requeue;
+   - the empty state, and a new dead letter appearing live.
+5. **Fixes:**
+   - AnimatePresence `popLayout` injects a `<style>` element. Our CSP blocks it, and the row's exit then never finished, so the tab uses the default mode with `layout`. In LEARNINGS.
+   - A page-wide role lookup matched "Requeue message 4" against 40–49. In LEARNINGS.
+   - The broker emits `requeued` before it answers the request. In LEARNINGS.
+   - The first workload was timed loadgen, which killed only 30 messages when the whole suite ran in parallel, so the setup is now a fixed count.
+6. **e2e setup stalls.** Several e2e runs sat for 5–37 minutes at about 0% CPU before any test ran, and once the tests timed out with "broker did not start". Two wrong guesses came first: macOS checking new binaries, then `go build`. Timing each global-setup step put 1,150s on a 1s build. `pmset -g log` then showed the laptop asleep on battery for exactly that long. So long runs now go under `caffeinate -i`, and global setup builds to a stable path and logs each step's wall time. In LEARNINGS, superseding the m6.3 "headless stall" explanation. While testing, I briefly created an empty `internal/ui/embed.go` with a mistaken `touch`; it broke one build and was deleted.
+7. **Screenshot review fixes:**
+   - "1 attempts" now reads "1 attempt" in the settings chip;
+   - the explanation says "its only attempt" when there is one;
+   - a zero dead count is muted, not red;
+   - the "Observed since" notice no longer appears on the dead tab, where its "not in the list below" was untrue.
+**Result:**
+- `make gate` green (exit 0).
+- Go: 931 tests pass, counted from `go test -json`; unchanged.
+- Vitest: 241 tests pass, up from 216.
+- Playwright: 11 tests pass, up from 9: the full suite in 27.4s, run under `caffeinate -i`.
+- Initial JS: 115.4 KB gzipped (budget 150).
+- Screenshots reviewed: the dead tab at 1280, 1440 and 1920 with a body open, and the empty state.
+**Files:**
+- tools/fixtures/main.go, web/fixtures/dead-letters.json
+- web/src/data/{dead.ts,dead.test.ts,replay.testutil.ts}
+- web/src/ui/views/{DeadLetters.tsx,DeadLetters.module.css,QueuePage.tsx}
+- web/e2e/{dead.spec.ts,global-setup.ts}
+- internal/ui/dist (rebuilt)
+- journal/{EXECUTION,LEARNINGS,INTERFACE}.md
+**Next:**
+- m6.6, failure simulation in the browser (D-008; a new D-entry supersedes D-009). It includes:
+  - a sandbox queue;
+  - `sim-*` consumers drawn from a pool of at most 3 requests;
+  - crash and slow-worker actions;
+  - a nack on `pagehide`;
+  - wiring for the Simulate and "Start a simulation" buttons.
