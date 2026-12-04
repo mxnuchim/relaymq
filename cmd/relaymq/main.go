@@ -134,6 +134,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		// WriteTimeout: it would cut off a long-polling receive mid-wait.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// An event stream never finishes on its own, and Shutdown waits for
+	// every active request. RegisterOnShutdown runs as Shutdown begins, so
+	// streams end at once instead of holding the exit for the grace period.
+	srv.RegisterOnShutdown(api.CloseStreams)
 
 	serveErr := make(chan error, 1)
 	go func() {

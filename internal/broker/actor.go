@@ -82,6 +82,15 @@ type actor struct {
 	// goroutine.
 	persisted json.RawMessage
 
+	// seq is the last sequence number stamped on one of this queue's events.
+	seq uint64
+
+	// pending holds the events of the batch being run. They reach the
+	// outside world (Options.Events, the SSE hub) only after commit makes
+	// them durable, and are discarded if it fails.
+	pending []queue.Event
+	publish queue.EventSink
+
 	// compactAt is the wal size that triggers a compaction.
 	compactAt int64
 
@@ -160,7 +169,10 @@ func (s readinessSink) Emit(e queue.Event) {
 
 // actorSetup is everything newActor needs beyond the queue's identity.
 type actorSetup struct {
-	sweep  time.Duration
+	sweep time.Duration
+
+	// events receives each event after the batch that produced it has been
+	// committed.
 	events queue.EventSink
 
 	// log is nil for an in-memory queue.
@@ -169,10 +181,17 @@ type actorSetup struct {
 	logger    *slog.Logger
 }
 
+// built is what newActor's build callback returns: the queue, the encoded
+// config the log last recorded for it, and the last event Seq it reached.
+type built struct {
+	q         *queue.Queue
+	persisted json.RawMessage
+	seq       uint64
+}
+
 // newActor starts the owning goroutine for one queue.
 //
-// build makes the queue, given the sink it must emit into, and returns the
-// encoded config the log last recorded for it. It is a callback because the
+// build makes the queue, given the sink it must emit into. It is a callback because the
 // sink has to exist before the queue does (the queue keeps it in its
 // config), and for a recovered queue building it means replaying the log —
 // which has to finish before the goroutine starts taking commands.
@@ -182,7 +201,7 @@ type actorSetup struct {
 // ticker lives on the same goroutine as the queue, so lease expiry needs no
 // extra synchronisation: it is just another thing the owner does between
 // commands.
-func newActor(ctx context.Context, name string, setup actorSetup, build func(queue.EventSink) (*queue.Queue, json.RawMessage, error)) (*actor, error) {
+func newActor(ctx context.Context, name string, setup actorSetup, build func(queue.EventSink) (built, error)) (*actor, error) {
 	if setup.sweep <= 0 {
 		setup.sweep = DefaultSweepInterval
 	}
@@ -204,21 +223,21 @@ func newActor(ctx context.Context, name string, setup actorSetup, build func(que
 		log:       setup.log,
 		compactAt: setup.compactAt,
 		logger:    setup.logger,
+		publish:   setup.events,
 	}
 
-	// The log sees each event before anything else does, so nothing can
-	// react to a change that the log has not at least buffered.
-	var sink queue.EventSink = setup.events
-	if a.log != nil {
-		sink = teeSink{a.log, setup.events}
-	}
-	q, persisted, err := build(readinessSink{inner: sink, signal: a.signalReady})
+	// The queue emits into stampSink, which numbers each event, appends it
+	// to the log and holds it until the commit. The readiness wakeup fires
+	// straight away, before the commit; that is safe because a woken
+	// consumer's own Receive is confirmed only by a later commit, which
+	// covers the publish that woke it.
+	b, err := build(readinessSink{inner: stampSink{a}, signal: a.signalReady})
 	if err != nil {
 		return nil, err
 	}
-	a.persisted = persisted
+	a.persisted, a.seq = b.persisted, b.seq
 
-	go a.loop(ctx, q, setup.sweep)
+	go a.loop(ctx, b.q, setup.sweep)
 	return a, nil
 }
 
@@ -288,7 +307,26 @@ func (a *actor) loop(ctx context.Context, q *queue.Queue, sweep time.Duration) {
 // commit makes everything run since the last commit durable, and compacts the
 // log once it has grown past its threshold. It returns nil or an error
 // wrapping ErrStorage; after the first failure it keeps returning that.
+//
+// Only after a successful commit are the batch's events published. Events
+// from a failed commit are dropped: they were never confirmed, and after a
+// restart they will not exist.
 func (a *actor) commit(q *queue.Queue) error {
+	err := a.sync(q)
+	if err == nil {
+		for _, e := range a.pending {
+			a.publish.Emit(e)
+		}
+	}
+	// On failure the batch was never durable, so its events are dropped
+	// unseen. Either way, clear the references so the backing array does not
+	// pin event bodies.
+	clear(a.pending)
+	a.pending = a.pending[:0]
+	return err
+}
+
+func (a *actor) sync(q *queue.Queue) error {
 	if a.broken != nil {
 		return a.broken
 	}
@@ -303,7 +341,7 @@ func (a *actor) commit(q *queue.Queue) error {
 		// consistent for free: no event can be appended while the snapshot
 		// is taken. The cost is that the queue pauses for the length of one
 		// snapshot write — the same trade as the dead-letter listing.
-		if err := a.log.Compact(a.persisted, q.Snapshot()); err != nil {
+		if err := a.log.Compact(a.persisted, q.Snapshot(), a.seq); err != nil {
 			return a.fail(err)
 		}
 	}
@@ -333,7 +371,7 @@ func (a *actor) stop(q *queue.Queue) {
 		return
 	}
 	if a.broken == nil {
-		if err := a.log.Compact(a.persisted, q.Snapshot()); err != nil {
+		if err := a.log.Compact(a.persisted, q.Snapshot(), a.seq); err != nil {
 			a.logger.Error("compaction on shutdown failed; the log is intact and will be replayed", "queue", a.name, "err", err)
 		}
 	}
@@ -342,7 +380,21 @@ func (a *actor) stop(q *queue.Queue) {
 	}
 }
 
-// teeSink sends every event to two sinks, the log first.
+// stampSink is where the queue's events enter the actor. It runs on the actor
+// goroutine, inside a command or a sweep, so it touches actor state freely.
+type stampSink struct{ a *actor }
+
+func (s stampSink) Emit(e queue.Event) {
+	a := s.a
+	a.seq++
+	e.Queue, e.Seq = a.name, a.seq
+	if a.log != nil {
+		a.log.Emit(e)
+	}
+	a.pending = append(a.pending, e)
+}
+
+// teeSink sends every event to two sinks, in order.
 type teeSink struct{ first, second queue.EventSink }
 
 func (t teeSink) Emit(e queue.Event) {

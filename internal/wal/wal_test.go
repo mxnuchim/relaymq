@@ -18,11 +18,11 @@ var epoch = time.Date(2026, time.December, 4, 9, 0, 0, 0, time.UTC)
 // that is not valid UTF-8 — the case a string-typed JSON field would mangle.
 func sampleEvents() []queue.Event {
 	return []queue.Event{
-		{Type: queue.EventPublished, MessageID: 1, Body: "hello", DedupeKey: "k1", At: epoch},
-		{Type: queue.EventPublished, MessageID: 2, Body: "\xff\x00\xfe binary", AvailableAt: epoch.Add(5 * time.Second), At: epoch},
-		{Type: queue.EventReceived, MessageID: 1, ConsumerID: "c1", Attempt: 1, LeaseDeadline: epoch.Add(30 * time.Second), At: epoch.Add(time.Second)},
-		{Type: queue.EventNacked, MessageID: 1, ConsumerID: "c1", Attempt: 1, Cause: queue.CauseNack, AvailableAt: epoch.Add(3 * time.Second), At: epoch.Add(2 * time.Second)},
-		{Type: queue.EventDeadLettered, MessageID: 2, ConsumerID: "c2", Attempt: 5, Cause: queue.CauseLeaseExpired, At: epoch.Add(time.Minute)},
+		{Seq: 1, Type: queue.EventPublished, MessageID: 1, Body: "hello", DedupeKey: "k1", At: epoch},
+		{Seq: 2, Type: queue.EventPublished, MessageID: 2, Body: "\xff\x00\xfe binary", AvailableAt: epoch.Add(5 * time.Second), At: epoch},
+		{Seq: 3, Type: queue.EventReceived, MessageID: 1, ConsumerID: "c1", Attempt: 1, LeaseDeadline: epoch.Add(30 * time.Second), At: epoch.Add(time.Second)},
+		{Seq: 4, Type: queue.EventNacked, MessageID: 1, ConsumerID: "c1", Attempt: 1, Cause: queue.CauseNack, AvailableAt: epoch.Add(3 * time.Second), At: epoch.Add(2 * time.Second)},
+		{Seq: 5, Type: queue.EventDeadLettered, MessageID: 2, ConsumerID: "c2", Attempt: 5, Cause: queue.CauseLeaseExpired, At: epoch.Add(time.Minute)},
 	}
 }
 
@@ -233,7 +233,7 @@ func TestCompactionReplacesTheLogWithASnapshot(t *testing.T) {
 		Settled:  []queue.MessageID{},
 		Dedupe:   []queue.DedupeState{{Key: "k", ID: 1, At: epoch}},
 	}
-	if err := l.Compact(json.RawMessage(`{"v":2}`), state); err != nil {
+	if err := l.Compact(json.RawMessage(`{"v":2}`), state, 41); err != nil {
 		t.Fatalf("Compact = %v, want nil", err)
 	}
 	after := queue.Event{Type: queue.EventReceived, MessageID: 1, ConsumerID: "c", Attempt: 1, LeaseDeadline: epoch.Add(time.Minute), At: epoch}
@@ -251,8 +251,8 @@ func TestCompactionReplacesTheLogWithASnapshot(t *testing.T) {
 	if !reflect.DeepEqual(rec.Snapshot.State, state) {
 		t.Errorf("snapshot state read back as\n %+v\nwant\n %+v", rec.Snapshot.State, state)
 	}
-	if string(rec.Snapshot.Config) != `{"v":2}` || rec.Snapshot.Name != "jobs" {
-		t.Errorf("snapshot config/name = %s/%q, want {\"v\":2}/\"jobs\"", rec.Snapshot.Config, rec.Snapshot.Name)
+	if string(rec.Snapshot.Config) != `{"v":2}` || rec.Snapshot.Name != "jobs" || rec.Snapshot.Seq != 41 {
+		t.Errorf("snapshot config/name/seq = %s/%q/%d, want {\"v\":2}/\"jobs\"/41", rec.Snapshot.Config, rec.Snapshot.Name, rec.Snapshot.Seq)
 	}
 	if events := eventsOf(rec.Records); len(events) != 1 || events[0] != after {
 		t.Errorf("records after the snapshot = %+v, want only %+v", events, after)
@@ -390,7 +390,7 @@ func TestAFailedFsyncPoisonsTheLog(t *testing.T) {
 	if err := l.Sync(); !errors.Is(err, errDiskGone) {
 		t.Errorf("Sync after a failed fsync = %v, want the original failure again", err)
 	}
-	if err := l.Compact(nil, queue.Snapshot{}); !errors.Is(err, errDiskGone) {
+	if err := l.Compact(nil, queue.Snapshot{}, 0); !errors.Is(err, errDiskGone) {
 		t.Errorf("Compact on a poisoned log = %v, want the original failure", err)
 	}
 	if !errors.Is(l.Err(), errDiskGone) {

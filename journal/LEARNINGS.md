@@ -230,3 +230,23 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** The first run of the example against a durable broker showed `not_leased` where the demo promises `wrong_consumer`.
 **Learning:** The requeue step had worker-3 receive the revived message and never ack it, so its lease lapsed about when the deliberately abandoned message's did. Which one the next consumer got depended on the sweep tick and on jitter, so the demo was flaky before durability; the fsync latency just made the bad order likelier. The fix also makes the demo better: worker-3 acks the revived message, which shows the requeue working end to end.
 **Rule going forward:** A demo that relies on a lease expiring has to make sure no other lease is about to lapse. Run the example several times after any change that shifts timing.
+
+## 2026-12-04 10:15 WAT — [design] Stream an event only after its fsync, or seq stops meaning anything
+**Context:** The actor numbers events as the queue emits them, and the obvious place to fan them out to viewers was the same sink.
+**Learning:** An event emitted but not yet fsynced can be erased by a crash. A viewer would then have seen something that never happened, and after the restart the same seq would be handed to a different event. The actor now collects the batch's events in `pending` and publishes them only after `sync` succeeds; on failure they are dropped unseen. `TestOnlyDurableEventsAreStreamed` fails if the publish moves before the commit (checked by mutation).
+**Rule going forward:** Anything observable outside the actor (responses, streams, the user's event sink) happens after the batch's fsync, never before.
+
+## 2026-12-04 10:15 WAT — [go] A streaming handler holds up every server shutdown, in tests too
+**Context:** Wiring SSE into the binary and into httptest servers.
+**Learning:** `http.Server.Shutdown` waits for active requests, and `httptest.Server.Close` waits for every handler to return. A stream's handler never returns on its own, so both wait: the binary took the full 10s grace and then reported an error (I confirmed this by removing the wiring and watching `TestShutdownIsPromptWithAnEventStreamOpen` fail at 10.5s). The fix is `srv.RegisterOnShutdown(api.CloseStreams)`, which runs as Shutdown begins, and in tests calling `CloseStreams` before `srv.Close()`.
+**Rule going forward:** Every long-lived handler must select on a server-owned "done" channel as well as `r.Context()`. The request context is not cancelled by `Shutdown`, only by the client leaving.
+
+## 2026-12-04 10:15 WAT — [process] Testing a slow consumer means actually not reading, and outrunning the socket buffers
+**Context:** The HTTP test for "a viewer that falls behind is disconnected" kept seeing a healthy stream.
+**Learning:** The test's background reader drained the socket as fast as events arrived, so the viewer was never slow. Even with the reader paused, the kernel's socket buffers (several MiB on loopback) absorb small events, so the handler never blocks and the subscription buffer never fills. The test now pauses its reader after the opening block, sets `SubscriberBuffer: 2`, and publishes 24 bodies of 900 KiB (about 21 MiB); 16 was enough on this Mac but with little margin for Linux's larger buffers.
+**Rule going forward:** To test back-pressure over TCP, stop the reader explicitly and send more bytes than the socket buffers can hold. Counting events is not enough; count bytes.
+
+## 2026-12-04 10:15 WAT — [go] A config read outside the actor was a data race the race detector had not hit yet
+**Context:** Adding `Snapshot` to the broker, I reread `QueueConfigOf`.
+**Learning:** It read `a.config` without holding `b.mu`, while a reconfigure writes it under the lock. No test happened to interleave them, so `-race` never reported it. It now reads under `b.mu.RLock`. The new `Snapshot` reads the stats and the seq in one actor command, so the two always describe the same moment.
+**Rule going forward:** Actor fields are read either inside an actor command or under the lock that guards their writes. A clean `-race` run proves only the interleavings it happened to see.

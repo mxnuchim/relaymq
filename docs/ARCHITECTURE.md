@@ -22,14 +22,14 @@ Concurrency is a separate, thin layer on top that contains no queue logic at all
 ## The file map
 
 ```
-cmd/relaymq/main.go          CLI entry, flags, recovery, graceful shutdown 240
+cmd/relaymq/main.go          CLI entry, flags, recovery, graceful shutdown 244
 
 internal/queue/              ← layer 1: pure state machine
   state.go      the five states + String()                              46
   id.go         MessageID (a uint64, counts from 1)                     33
   clock.go      Clock interface, so tests control time                  31
   errors.go     the error values callers can get back                   54
-  event.go      the event model and the transition contract            191
+  event.go      the event model and the transition contract            201
   queue.go      the state machine itself                              1011
   replay.go     Apply, Snapshot, Restore: rebuilding after a restart   366
   queue_test.go              state-machine tests                      1105
@@ -37,19 +37,23 @@ internal/queue/              ← layer 1: pure state machine
   replay_test.go             replay property test, refusals            350
 
 internal/wal/                ← beside layer 2: the write-ahead log
-  wal.go        framing, torn-tail recovery, compaction, poisoning     738
+  wal.go        framing, torn-tail recovery, compaction, poisoning     750
   wal_test.go                round trip, every tail case, crash steps  456
 
 internal/broker/             ← layer 2: concurrency (and durability wiring)
-  actor.go      one goroutine owning one queue, group commit           390
-  broker.go     named queues, Open/recovery, long polling              867
+  actor.go      one goroutine owning one queue, group commit, seq      442
+  broker.go     named queues, Open/recovery, long polling              928
+  hub.go        fan-out of committed events to live subscribers        116
   lock_unix.go  flock on the data dir                                   39
   broker_test.go             concurrency and stress tests             1066
   durable_test.go            restart, crash images, fsync failure      619
+  hub_test.go                seq, filtering, dropping, durability      284
 
 internal/httpapi/            ← layer 3: the wire
-  server.go     routes, JSON shapes, error mapping                     625
+  server.go     routes, JSON shapes, error mapping                     648
+  stream.go     the SSE endpoints                                      219
   server_test.go             endpoint and error-mapping tests         1372
+  stream_test.go             stream format, endings, heartbeats        397
 
 docs/                        this documentation
 examples/curl.sh             the whole flow against a live broker
@@ -531,6 +535,66 @@ fsync no one knows what reached the disk.
 
 ---
 
+## Live events — the hub and the stream
+
+Every committed event reaches every viewer that wants it. Three pieces, one per
+layer.
+
+**Numbering, in the actor.** The actor wraps the sink it gives the queue in a
+`stampSink`, which sets `Event.Queue` and `Event.Seq` (the queue's counter plus
+one) before the wal sees the event. Because the actor is the only goroutine
+that emits for its queue, the counter needs no lock. The counter is saved in
+every snapshot and in every wal record, so recovery picks up where it left off;
+a record logged before seq existed is numbered on replay, and a gap is
+`ErrCorrupt`.
+
+**Publishing after the commit.** The stamped event also goes into the actor's
+`pending` slice. `commit` fsyncs the batch and only then hands `pending` to the
+hub:
+
+```go
+err := a.sync(q)
+if err == nil {
+	for _, e := range a.pending {
+		a.publish.Emit(e) // teeSink{opts.Events, hub}
+	}
+}
+// on failure: never durable, so never seen
+clear(a.pending)
+a.pending = a.pending[:0]
+```
+
+**The hub** (`broker/hub.go`) is a mutex and a set of subscriptions, each with
+a buffered channel (1024 by default). `Emit` does a non-blocking send to each;
+a subscriber whose buffer is full is removed and its channel closed, with
+`Dropped()` reporting why. The lock is never held while waiting, so the slowest
+viewer costs a queue nothing. Channels are closed only under the same lock that
+guards sends, which is what makes "send on a closed channel" impossible.
+
+**The stream** (`httpapi/stream.go`) subscribes, writes `retry: 2000` and a
+`: connected` comment, and then loops on four things: an event (written along
+with everything else already buffered, then flushed once), the heartbeat
+ticker, `CloseStreams`, and the client going away. When the subscription's
+channel closes, the last line is a comment saying whether the viewer fell
+behind or the broker stopped.
+
+```
+retry: 2000
+: connected
+
+data: {"queue":"jobs","seq":7,"type":"received","message_id":3,"consumer":"w1",
+       "attempt":1,"lease_deadline":"2026-12-04T09:13:34Z","at":"2026-12-04T09:13:04Z"}
+
+: ping
+```
+
+(One line on the wire; wrapped here.) `GET /v1/queues/{name}` reports the `seq`
+its stats were taken at, read in the same actor command, so a viewer that opens
+the stream first and then reads state can skip events with a seq at or below
+it.
+
+---
+
 ## Layer 3 — `internal/httpapi`, the wire
 
 ```go
@@ -545,6 +609,8 @@ mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/nack",    s.handleNack)
 mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/extend",  s.handleExtend)
 mux.HandleFunc("GET  /v1/queues/{name}/dead",                  s.handleListDead)
 mux.HandleFunc("POST /v1/queues/{name}/dead/{id}/requeue",     s.handleRequeueDead)
+mux.HandleFunc("GET  /v1/events",                              s.handleEvents)
+mux.HandleFunc("GET  /v1/queues/{name}/events",                s.handleQueueEvents)
 ```
 
 Two deliberate choices.
@@ -595,7 +661,10 @@ srv := &http.Server{
 
 Shutdown order is **HTTP first, then the broker**: stop accepting new requests →
 let in-flight ones finish → stop the queue goroutines. The other order would
-leave live requests talking to dead queues.
+leave live requests talking to dead queues. An event stream is a request that
+never finishes, so `srv.RegisterOnShutdown(api.CloseStreams)` ends every stream
+as the HTTP shutdown begins; without it, shutdown with a viewer open waited the
+full 10-second grace period.
 
 The wiring lives in `run(args, env, stdout, stderr) int` so it is testable
 without building a process; `main` is three lines that call it and exit with its

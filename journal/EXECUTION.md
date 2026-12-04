@@ -232,3 +232,54 @@ Entry format:
 **Result:** `gofmt -l .` prints nothing, `go vet ./...` silent (also for GOOS=windows on the broker), `go test -race -count=3 ./...` passes. 162 top-level tests (886 including subtests) pass, counted from `go test -json`, up from 131 (206). No existing test was weakened or deleted: five event assertions gained the new fields, and one precedence test now reads the addr field of the combined config.
 **Files:** internal/broker/{actor,broker,durable_test,lock_unix,lock_other}.go, internal/httpapi/{server,server_test}.go, cmd/relaymq/{main,main_test}.go, examples/curl.sh, docs/{ARCHITECTURE,CONCEPTS,DECISIONS,ROADMAP}.md, docs/diagrams/write-ahead-log.svg, README.md, .gitignore, journal/{EXECUTION,LEARNINGS}.md, plus the part-1 files above.
 **Next:** Step 2, events over SSE. Start with the three questions ROADMAP §2 now lists. No INTERFACE.md changes this milestone: no visual decision was made.
+
+## 2026-12-04 10:04 WAT — Decisions confirmed; SSE milestone started
+**Goal:** Record Manuchim's review of the durability milestone and the SSE design choices, then build step 2 (events over SSE).
+**Steps:**
+1. Manuchim confirmed the two API-visible changes from milestone 4: every time on the wire is UTC, and queue names are capped at 100 bytes. Both are marked confirmed in docs/DECISIONS.md.
+2. Manuchim confirmed the four SSE choices recommended before the build, recorded in a new "Live events (SSE)" section of docs/DECISIONS.md: events name their queue; bodies are opt-in with `include_bodies=true`; every event carries a per-queue sequence number that survives restarts, while resume-from-cursor is deferred; a viewer that falls behind is disconnected, not waited for.
+**Result:** decisions recorded before any code.
+**Files:** docs/DECISIONS.md, journal/EXECUTION.md
+**Next:** stamp `Queue`/`Seq` in the actor and persist Seq in the wal, add a fan-out hub that publishes only committed events, then the SSE endpoints.
+
+## 2026-12-04 10:16 WAT — Live events over SSE (milestone complete)
+**Goal:** Step 2 of the roadmap. Stream every committed event to viewers over SSE, with the four choices Manuchim confirmed at 10:04.
+**Steps:**
+1. **Numbering** (`queue/event.go`, `broker/actor.go`): `Event` gained `Queue` and `Seq`. The actor's `stampSink` sets them before the wal sees the event. The seq is saved in every wal record and snapshot (`wal.Snapshot.Seq`, `Compact(..., seq)`). On replay a record without a seq (logged before today) is numbered in order, and a gap is `ErrCorrupt`.
+2. **Publishing after the commit:** events collect in the actor's `pending` slice and are handed to `teeSink{opts.Events, hub}` only after the batch's fsync succeeds. A failed batch's events are never seen. This also changes `Options.Events`, which now sees only durable events; its doc comment says so.
+3. **The hub** (`broker/hub.go`): a mutex, a set of subscriptions and non-blocking sends. A full buffer (1024 by default, `Options.SubscriberBuffer`) removes and closes that subscription with `Dropped()` set. `Broker.Shutdown` closes the hub. `Broker.Subscribe` validates the name but does not require the queue to exist.
+4. **Seq in queue state:** new `Broker.Snapshot` reads stats and seq in one actor command. GET, PUT and list responses carry `seq`. I fixed a latent race in `QueueConfigOf` (it read `a.config` without the lock).
+5. **SSE endpoints** (`httpapi/stream.go`): `GET /v1/events` and `GET /v1/queues/{name}/events`, plus `include_bodies`. The stream opens with `retry: 2000` and `: connected`. Each event is one `data:` line (no `event:`, no `id:`, and the message is `message_id`). Each burst gets one flush. There are `: ping` heartbeats every 15s and a 10s write deadline. The last line is a comment naming the reason: dropped, broker stopping, or server stopping. `CloseStreams` is registered with `RegisterOnShutdown` in the binary.
+6. **Tests.** `broker/hub_test.go` has 10 tests:
+   - seq per queue with no gaps, and filtering
+   - an invalid name, and a slow subscriber dropped while a fast one keeps everything
+   - only durable events streamed, snapshot seq, and seq across a clean restart, a crash, and a crash with compactions
+   - legacy records numbered, a gap refusing to start, and shutdown ending subscriptions
+
+   `httpapi/stream_test.go` has 7 tests: wire fields, headers and UTC; the per-queue filter; compacted bodies only on published; 400s; heartbeats; three endings with their reason; and seq in GET, PUT and list. `cmd/relaymq` gained a test that shutdown with a stream open is prompt. Mutation checks:
+   - publishing before the commit fails `TestOnlyDurableEventsAreStreamed`
+   - leaving seq out of the shutdown compaction fails `TestSeqCarriesOnAcrossRestarts`
+   - removing `RegisterOnShutdown` fails the binary test at 10.5s
+
+   The slow-viewer HTTP test first passed vacuously (its reader drained the socket); see LEARNINGS.
+7. **Live verification** with the built binary on a scratch data dir:
+   - **Demo with streams open.** Ran `examples/curl.sh` with a `curl -N` stream on all queues and one on `emails`. The all-queues stream got 21 events for the demo queue, seq 1–21 with no gaps. GET on that queue reported seq 21. The `emails` stream stayed silent during the demo, as it should.
+   - **Per-queue stream with bodies.** A pretty-printed body published to `emails` arrived on one line with the body compacted. The all-queues stream got the same event without a body.
+   - **Shutdown with streams open.** SIGTERM with three streams open stopped in 27ms (from the log timestamps), and every stream ended with `: the server is shutting down`.
+   - **Restart.** GET still reported seq 21, and the next publish streamed as seq 22.
+   - **Quickstart.** Reran the README quickstart in memory mode with a stream open. Its output is now in the README. That also fixed the sample GET output, which was already missing `retention_ms`.
+8. **Docs:**
+   - DECISIONS: six implementation entries under Live events (post-commit publishing; bare `data:` lines; `message_id`; heartbeat and write deadline; shutdown ending streams; watching a queue that doesn't exist yet).
+   - ROADMAP: §2 marked done, with resume-from-cursor and cross-queue order left for later.
+   - ARCHITECTURE: a new "Live events" section, plus the file map with real line counts, the routes, and the shutdown note.
+   - CONCEPTS: a new §11 on SSE.
+   - README: a Live events API section with every field, `seq` on queues, and a "watch it live" quickstart step.
+**Result:** `gofmt -l .` prints nothing, `go vet ./...` is silent, and `go test -race -count=3 ./...` passes. Counted from `go test -json`: 180 top-level tests (912 including subtests) pass, up from 162 (886). No existing test was weakened or deleted. The wal tests now also assert that seq round-trips and that snapshot seq is 41.
+**Files:**
+- broker: internal/broker/{actor,broker,hub,hub_test}.go
+- httpapi: internal/httpapi/{server,stream,stream_test}.go
+- queue and wal: internal/queue/event.go, internal/wal/{wal,wal_test}.go
+- binary: cmd/relaymq/{main,main_test}.go
+- docs: docs/{ARCHITECTURE,CONCEPTS,DECISIONS,ROADMAP}.md, README.md
+- journal: journal/{EXECUTION,LEARNINGS}.md
+**Next:** Step 3, the UI, built on this stream. Before building, settle the PROPOSED decisions in journal/INTERFACE.md that matter (state colours D-004, fonts). No INTERFACE.md change this milestone: no visual decision was made.

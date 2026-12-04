@@ -375,3 +375,31 @@ func (rb *runningBroker) stop(t *testing.T) {
 		t.Fatal("broker did not stop")
 	}
 }
+
+// An open event stream never ends by itself. Without CloseStreams registered
+// on the HTTP server, shutdown would wait out its whole 10s grace period and
+// then exit with an error.
+func TestShutdownIsPromptWithAnEventStreamOpen(t *testing.T) {
+	rb := startBroker(t, tempDataDir(t))
+
+	resp, err := client.Get("http://" + rb.addr + "/v1/events")
+	if err != nil {
+		t.Fatalf("opening the event stream: %v", err)
+	}
+	defer resp.Body.Close()
+	// Read the opening comment, so the handler is surely running.
+	if _, err := resp.Body.Read(make([]byte, 64)); err != nil {
+		t.Fatalf("reading the stream's opening: %v", err)
+	}
+
+	start := time.Now()
+	rb.stop(t)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("shutdown with a stream open took %v, want well under the %v grace period", took, shutdownGrace)
+	}
+
+	rest, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(rest), ": the server is shutting down") {
+		t.Errorf("the stream ended with %q, want it to say the server is shutting down", rest)
+	}
+}

@@ -128,6 +128,11 @@ type Snapshot struct {
 	Name    string          `json:"name"`
 	Config  json.RawMessage `json:"config"`
 	State   queue.Snapshot  `json:"state"`
+
+	// Seq is the queue's last event sequence number when the snapshot was
+	// taken, so numbering carries on after compaction instead of restarting
+	// at 1 and reusing numbers a viewer has already seen.
+	Seq uint64 `json:"seq"`
 }
 
 // Log appends one queue's records.
@@ -294,13 +299,13 @@ func (l *Log) Err() error { return l.err }
 // actor goroutine, so no event can be appended between the snapshot being
 // taken and wal K being retired. There is no sequence-number bookkeeping to
 // get wrong.
-func (l *Log) Compact(config json.RawMessage, state queue.Snapshot) error {
+func (l *Log) Compact(config json.RawMessage, state queue.Snapshot, seq uint64) error {
 	if err := l.Sync(); err != nil {
 		return err
 	}
 
 	next := l.gen + 1
-	data, err := json.Marshal(Snapshot{Version: snapshotVersion, Name: l.opts.Name, Config: config, State: state})
+	data, err := json.Marshal(Snapshot{Version: snapshotVersion, Name: l.opts.Name, Config: config, State: state, Seq: seq})
 	if err != nil {
 		return l.fail(fmt.Errorf("encode snapshot: %w", err))
 	}
@@ -587,7 +592,12 @@ func allZero(b []byte) bool {
 // Body is []byte, not string, so it is base64 in the JSON. encoding/json
 // replaces invalid UTF-8 in a string with U+FFFD, which would silently change
 // a binary payload on its way to disk.
+//
+// The queue name is not stored: each queue has its own log. Seq is, because
+// it must survive a restart. Records written before Seq existed decode with
+// Seq 0, and the broker numbers them as it replays.
 type eventRecord struct {
+	Seq           uint64          `json:"seq,omitempty"`
 	Type          queue.EventType `json:"t"`
 	MessageID     queue.MessageID `json:"id"`
 	ConsumerID    string          `json:"c,omitempty"`
@@ -602,6 +612,7 @@ type eventRecord struct {
 
 func encodeEvent(e queue.Event) *eventRecord {
 	r := &eventRecord{
+		Seq:           e.Seq,
 		Type:          e.Type,
 		MessageID:     e.MessageID,
 		ConsumerID:    e.ConsumerID,
@@ -620,6 +631,7 @@ func encodeEvent(e queue.Event) *eventRecord {
 
 func (r *eventRecord) decode() queue.Event {
 	return queue.Event{
+		Seq:           r.Seq,
 		Type:          r.Type,
 		MessageID:     r.MessageID,
 		ConsumerID:    r.ConsumerID,

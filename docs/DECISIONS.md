@@ -366,7 +366,7 @@ suite, 1,000 concurrent publishes took 35 fsyncs.
 someone needs one. Supersedes the 2026-10-26 journal rule to default to a 100ms
 fsync interval.
 
-### One log per queue, owned by its actor
+### One log per queue, owned by its actor · *name cap confirmed by Manuchim 2026-12-04*
 `relaymq-data/queues/<hex of the queue name>/` holds that queue's snapshot and wal.
 **Why:** the actor already owns the queue, so it owns the log too. Appends,
 fsyncs and compaction all happen on one goroutine with no lock, and compaction
@@ -444,12 +444,104 @@ and they would interleave appends and corrupt every log. The kernel releases a
 lock to clean up by hand.
 **Cost:** Unix only. On other platforms the lock is a no-op.
 
-### Every time on the wire is UTC
+### Every time on the wire is UTC · *confirmed by Manuchim 2026-12-04*
 **Why:** a time replayed from the log is UTC; one read from the live clock was in
 the server's zone. Without this, `lease_deadline` changed format across a
 restart.
 **Cost:** API output changed from the server's offset (`+01:00`) to `Z`. Same
 instants; any RFC 3339 parser reads both.
+
+---
+
+## Live events (SSE)
+
+The four choices below were recommended before the build and confirmed by
+Manuchim on 2026-12-04. How they were built is recorded beneath them.
+
+### Every event names its queue · *confirmed 2026-12-04*
+`Event` gains a `Queue` field.
+**Why:** one stream carries every queue, and before this an event could not say
+where it came from. A string field keeps `Event` comparable.
+**Cost:** a few bytes per event in memory and on the wire. The write-ahead log
+does not store it, because each queue has its own log.
+
+### Bodies are left out of the stream unless asked for · *confirmed 2026-12-04*
+`?include_bodies=true` puts each published message's body in its event.
+**Why:** the same rule as the dead-letter listing. Watching what a broker does
+rarely needs every payload, and a browser tab receiving all of them is the
+expensive default.
+**Cost:** a viewer that wants payloads must ask, and must reconnect to change
+its mind.
+
+### Every event carries a per-queue sequence number · *confirmed 2026-12-04*
+`Event.Seq` counts 1, 2, 3… within each queue, survives restarts, and is never
+reused. Resuming a stream from a cursor is **not** built yet; the number exists
+now because adding it later would change the event format.
+**Why:** it is what a resumable cursor needs. It also lets a client fetch a
+queue's state, which reports the seq it was taken at, and then ignore events it
+has already counted.
+**Cost:** there is still no order *across* queues. Two events from different
+queues cannot be put in the order they happened.
+
+### A viewer that falls behind is disconnected · *confirmed 2026-12-04*
+Each stream has a bounded buffer. When it is full, that stream is closed with a
+comment saying why, and `EventSource` reconnects on its own.
+**Why:** the alternative is waiting for the slowest browser tab, which would
+slow every producer and consumer on the broker.
+**Cost:** a slow viewer misses events while it reconnects. It can fetch the
+current state again, which is why that state reports its seq.
+
+How it was built (2026-12-04). These are implementation choices, made while
+building, and are recorded so they can be questioned:
+
+### Events are streamed only after their fsync
+The actor numbers each event as the queue emits it, but hands it to the streams
+only after the batch it belongs to has been fsynced. If the fsync fails, the
+batch's events are thrown away unseen.
+**Why:** a viewer must never see an event that a crash then erases. Worse, that
+event's seq would be handed out again after the restart to a different event,
+and seq would stop meaning anything.
+**Cost:** a stream lags the operation by one fsync, about 3ms on macOS.
+
+### Each event is a bare `data:` line, with no `event:` and no `id:`
+**Why:** without an `event:` name, a browser's `onmessage` receives every event
+and switches on the JSON `type`. With names, it would need one
+`addEventListener` per type, and an event type with no listener is dropped
+silently, which is a bad way to learn a new type was added. There is no `id:`
+because `EventSource` would send it back as `Last-Event-ID` on reconnect, which
+promises a resume the server does not do yet.
+**Cost:** nothing yet. When resume is built, `id:` is the field it will use.
+
+### The message is `message_id`, not `id`
+**Why:** in an event, `id` could mean the event (whose number is `seq`) or the
+message. `id` is also an SSE field name. Elsewhere in the API a message's id is
+`id` because there the object *is* the message.
+**Cost:** one name differs between the event and the delivery for the same
+message.
+
+### Heartbeat comments every 15 seconds, and a 10-second write deadline
+An idle stream sends `: ping`. Every write must finish within 10 seconds.
+**Why:** proxies close connections that stay quiet, and a write to a client
+that vanished without closing its socket is how the server finds out. The
+deadline stops a client that stopped reading from pinning a handler, and with
+it the server's shutdown.
+**Cost:** a few bytes every 15 seconds per viewer.
+
+### Shutdown ends every stream at once
+`http.Server.Shutdown` waits for active requests, and a stream never finishes
+by itself. The binary registers `CloseStreams` with `RegisterOnShutdown`, and the
+broker's own shutdown also ends every subscription. Either way the stream's last
+line is a comment saying why.
+**Why:** without it, every shutdown with a viewer open waited out its whole
+grace period and then reported an error.
+**Cost:** none.
+
+### A stream may watch a queue that does not exist yet
+`GET /v1/queues/{name}/events` validates the name but does not require the queue.
+**Why:** queues are created by their first publish, so a viewer opened first
+should see that publish. The REST endpoints answer 404 because they report
+state, and an absent queue has none.
+**Cost:** a typo in the name gives a quiet stream rather than an error.
 
 ---
 

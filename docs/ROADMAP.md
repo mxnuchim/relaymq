@@ -11,8 +11,8 @@ reading the code first.
 Working and tested: the message state machine, actor-based concurrency, the JSON
 HTTP API, long polling, exponential backoff with jitter, lease extension,
 dead-lettering with cause, publish deduplication, retention, graceful shutdown,
-and **durability**: a per-queue write-ahead log with group commit, replay on
-startup, compaction and crash recovery.
+**durability** (a per-queue write-ahead log with group commit, replay on
+startup, compaction and crash recovery) and **live events** over SSE.
 
 Everything runs under `go test -race ./...` with zero third-party dependencies.
 
@@ -71,41 +71,38 @@ Left for later, deliberately:
 
 ---
 
-## 2. Events over SSE
-
-**Why second:** small, the `EventSink` seam already exists, and it forces the
-event payload to become a stable wire format. Better to settle that before the UI
-depends on it.
+## 2. Events over SSE · *done 2026-12-04*
 
 **SSE** (server-sent events) is a long-lived HTTP response that streams
 `text/event-stream` lines to the client. One-directional, no WebSocket handshake,
 and `EventSource` is built into browsers — a good fit for "show me what the
 broker is doing".
 
-Sketch:
+What was built (details in [ARCHITECTURE.md](ARCHITECTURE.md#live-events--the-hub-and-the-stream),
+reasons and costs in [DECISIONS.md](DECISIONS.md#live-events-sse)):
 
-- `GET /v1/events` streaming all events; `GET /v1/queues/{name}/events` for one
-  queue.
-- A fan-out sink: the broker keeps a set of subscribers, each with a buffered
-  channel. A subscriber that falls behind gets dropped rather than slowing the
-  broker — decide and document that policy.
-- The JSON event shape is a public contract from this point on. Name the fields
-  as carefully as the rest of the API.
-- Replay-from-cursor is worth considering now even if it ships later, because it
-  affects the shape.
+- `GET /v1/events` for every queue, `GET /v1/queues/{name}/events` for one.
+  Each event is one `data:` line of JSON; the shape is in the README and is a
+  public contract from here on.
+- Every event names its `queue` and carries a per-queue `seq` that counts
+  without gaps, survives restarts and is never reused. Queue responses report
+  the `seq` their stats were taken at.
+- Bodies only with `?include_bodies=true`.
+- Events are streamed only after they are fsynced.
+- A viewer more than 1024 events behind is disconnected with a comment saying
+  so; nobody waits for it.
+- Heartbeat comments, a write deadline, and streams that end promptly on
+  shutdown.
 
-Things the durability milestone surfaced that this step must decide:
+Left for later, deliberately:
 
-- **Events do not say which queue they came from.** `Options.Events` is one sink
-  for every queue, and `Event` has no queue name. Either wrap the sink per actor
-  (the way the wal tee already is) or add the field. Adding a string field keeps
-  `Event` comparable.
-- **Published events now carry the body.** That is what the log needs, but a
-  live stream of every payload is a lot to send to a browser. Probably follow the
-  dead-letter listing and leave bodies out unless asked.
-- **There is no global event sequence.** Each queue's log is ordered on its own.
-  A resumable cursor would need a per-queue sequence number in the event, and
-  the wal would be the natural place to replay from.
+- **Resuming from a cursor.** The `seq` is in place. Resume would read the
+  missed events back from the wal, which is compacted into a snapshot, so it
+  needs either a short retained tail of events or a "too old, re-read state"
+  answer. Until then there is no SSE `id:` field, so a browser does not believe
+  it can resume.
+- **Order across queues.** Each queue's events are ordered; two queues' are not
+  comparable. Nothing has needed it.
 
 ---
 

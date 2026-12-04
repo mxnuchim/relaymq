@@ -54,7 +54,22 @@ curl -s localhost:7070/v1/queues/emails
 ```
 
 ```json
-{"name":"emails","config":{"lease_ms":30000,"max_attempts":5,"backoff_base_ms":1000,"backoff_max_ms":300000,"dedupe_window_ms":300000},"stats":{"ready":0,"leased":0,"acked":1,"dead":0,"delayed":0}}
+{"name":"emails","config":{"lease_ms":30000,"max_attempts":5,"backoff_base_ms":1000,"backoff_max_ms":300000,"dedupe_window_ms":300000,"retention_ms":600000},"stats":{"ready":0,"leased":0,"acked":1,"dead":0,"delayed":0},"seq":3}
+```
+
+To watch everything as it happens, keep a stream open in a third terminal
+before you start:
+
+```bash
+curl -N localhost:7070/v1/events
+```
+
+```
+data: {"queue":"emails","seq":1,"type":"published","message_id":1,"attempt":0,"at":"2026-12-04T09:14:37.454532Z"}
+
+data: {"queue":"emails","seq":2,"type":"received","message_id":1,"consumer":"worker-1","attempt":1,"lease_deadline":"2026-12-04T09:15:07.469395Z","at":"2026-12-04T09:14:37.469395Z"}
+
+data: {"queue":"emails","seq":3,"type":"acked","message_id":1,"consumer":"worker-1","attempt":1,"at":"2026-12-04T09:14:37.482404Z"}
 ```
 
 For the whole flow in one script, including failure handling:
@@ -112,6 +127,9 @@ first publish.
 | `GET /v1/queues` | All queues with config and stats. |
 | `GET /v1/queues/{name}` | One queue's config and stats. `404` if unknown. |
 | `PUT /v1/queues/{name}` | Create or reconfigure a queue. `201` if created, `200` if it already existed. |
+
+Each queue in a response carries `seq`: the number of the last event its stats
+include (see [Live events](#live-events)).
 
 `PUT` body — every field optional; `0` means "use the default", and a negative
 value switches the feature off:
@@ -202,6 +220,50 @@ everything. Bodies are omitted unless you ask for them: the listing is built on
 the goroutine that owns the queue, so copying every payload would stall every
 producer and consumer on it.
 
+### Live events
+
+| | |
+|---|---|
+| `GET /v1/events` | Every event from every queue, as it happens. |
+| `GET /v1/queues/{name}/events` | One queue's events. The queue need not exist yet. |
+
+Both are [server-sent event](https://developer.mozilla.org/docs/Web/API/Server-sent_events)
+streams: `new EventSource("/v1/events")` in a browser, `curl -N` in a terminal.
+Add `include_bodies=true` to get each published message's body.
+
+Each event is one `data:` line of JSON, with no `event:` name, so `onmessage`
+receives them all:
+
+```json
+{"queue":"emails","seq":2,"type":"received","message_id":1,"consumer":"worker-1",
+ "attempt":1,"lease_deadline":"2026-12-04T09:15:07Z","at":"2026-12-04T09:14:37Z"}
+```
+
+| Field | |
+|---|---|
+| `queue` | The queue it happened in. |
+| `seq` | 1, 2, 3… per queue, with no gaps. Survives restarts and is never reused. |
+| `type` | `published`, `received`, `acked`, `nacked`, `lease_expired`, `lease_extended`, `dead_lettered`, `promoted`, `requeued`. |
+| `message_id` | The message it happened to. |
+| `consumer` | The consumer involved: who received, settled or extended it, or whose lease expired. |
+| `attempt` | The delivery attempt it concerns; `0` before the first. |
+| `cause` | Why it left its lease: `nack` or `lease_expired` on `nacked`, `lease_expired` and `dead_lettered`; `manual` on `requeued`. |
+| `available_at` | When a delayed or backed-off message becomes ready. |
+| `lease_deadline` | On `received` and `lease_extended`. |
+| `dedupe_key` | On `published`, if one was given. |
+| `body` | On `published`, only with `include_bodies=true`. |
+| `at` | When it happened. |
+
+Fields that do not apply are left out. An event is streamed only once it is on
+disk, so nothing you see can be undone by a crash.
+
+Lines starting with `:` are comments, which `EventSource` ignores: `: ping`
+every 15 seconds while nothing happens, and a last line saying why a stream
+ended. A viewer more than 1024 events behind is disconnected rather than
+allowed to slow the broker; `EventSource` reconnects by itself. To catch up
+after a reconnect, read the queue again and skip events whose `seq` is at or
+below the one it reports. Resuming a stream from a `seq` is not supported yet.
+
 ### Errors
 
 Every failure uses one envelope:
@@ -227,8 +289,8 @@ Times in responses (`lease_deadline`, `dead_since`) are always UTC.
 
 | | |
 |---|---|
-| **[docs/CONCEPTS.md](docs/CONCEPTS.md)** | The whole thing from first principles, with diagrams. Queues, leases, the state machine, concurrency, channels, the actor pattern, long polling, fsync and the write-ahead log, and how to deploy the binary. No assumed knowledge. |
-| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | What the code is and where. The four layers, the write-ahead log, the real code from each, one request traced end to end. |
+| **[docs/CONCEPTS.md](docs/CONCEPTS.md)** | The whole thing from first principles, with diagrams. Queues, leases, the state machine, concurrency, channels, the actor pattern, long polling, fsync and the write-ahead log, live events, and how to deploy the binary. No assumed knowledge. |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | What the code is and where. The four layers, the write-ahead log, live events, the real code from each, one request traced end to end. |
 | **[docs/DECISIONS.md](docs/DECISIONS.md)** | Every design decision, why, and what it cost. |
 | **[docs/ROADMAP.md](docs/ROADMAP.md)** | Where this is and what is next. |
 

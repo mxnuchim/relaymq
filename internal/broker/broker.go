@@ -52,6 +52,12 @@ type QueueSnapshot struct {
 	Name   string
 	Config QueueConfig
 	Stats  queue.Stats
+
+	// Seq is the sequence number of the last event reflected in Stats. A
+	// client that subscribes to the event stream and then reads this can
+	// skip every streamed event with Seq <= this one, because it is already
+	// counted.
+	Seq uint64
 }
 
 // Options configures a Broker.
@@ -76,8 +82,10 @@ type Options struct {
 	// the event, so an implementation shared across queues must be safe for
 	// concurrent use.
 	//
-	// It sees only live events. Replaying the log at startup rebuilds state
-	// without emitting anything, because those transitions already happened.
+	// It sees only live events, each stamped with its queue and seq, and only
+	// once the batch that produced it is durable: an event whose fsync failed
+	// is never delivered. Replaying the log at startup rebuilds state without
+	// emitting anything, because those transitions already happened.
 	Events queue.EventSink
 
 	// DataDir is where queues are persisted. Empty means in-memory: nothing
@@ -87,6 +95,11 @@ type Options struct {
 	// CompactThreshold is the wal size in bytes past which a queue compacts
 	// its log into a snapshot. Defaults to DefaultCompactThreshold.
 	CompactThreshold int64
+
+	// SubscriberBuffer is how many events a live subscriber (an SSE stream)
+	// may fall behind by before it is disconnected. Defaults to
+	// DefaultSubscriberBuffer.
+	SubscriberBuffer int
 
 	// Logger receives storage problems: a failed fsync, a failed compaction.
 	// Defaults to discarding them.
@@ -134,6 +147,9 @@ type Broker struct {
 	queues map[string]*actor
 
 	recovered []QueueRecovery
+
+	// hub fans committed events out to SSE subscribers.
+	hub *hub
 
 	// unlock releases the data dir lock. It runs once, after every queue has
 	// stopped writing.
@@ -232,6 +248,7 @@ func newBroker(ctx context.Context, opts Options) *Broker {
 		cancel: cancel,
 		opts:   opts,
 		queues: make(map[string]*actor),
+		hub:    newHub(),
 	}
 }
 
@@ -254,8 +271,9 @@ func (b *Broker) queueDir(name string) string {
 
 func (b *Broker) setup(log *wal.Log) actorSetup {
 	return actorSetup{
-		sweep:     b.opts.SweepInterval,
-		events:    b.opts.Events,
+		sweep: b.opts.SweepInterval,
+		// Committed events go to the caller's sink and to live streams.
+		events:    teeSink{b.opts.Events, b.hub},
 		log:       log,
 		compactAt: b.opts.CompactThreshold,
 		logger:    b.opts.Logger,
@@ -285,26 +303,27 @@ func (b *Broker) recoverQueue(name, dir string) error {
 		resolved QueueConfig
 		stats    queue.Stats
 	)
-	a, err := newActor(b.ctx, name, b.setup(log), func(sink queue.EventSink) (*queue.Queue, json.RawMessage, error) {
+	a, err := newActor(b.ctx, name, b.setup(log), func(sink queue.EventSink) (built, error) {
 		var (
 			q         *queue.Queue
 			persisted json.RawMessage
+			seq       uint64
 		)
 		if snap := rec.Snapshot; snap != nil {
 			if err := json.Unmarshal(snap.Config, &resolved); err != nil {
-				return nil, nil, fmt.Errorf("snapshot config: %w", err)
+				return built{}, fmt.Errorf("snapshot config: %w", err)
 			}
 			restored, err := queue.Restore(b.wiredConfig(resolved, sink), snap.State)
 			if err != nil {
-				return nil, nil, err
+				return built{}, err
 			}
-			q, persisted = restored, snap.Config
+			q, persisted, seq = restored, snap.Config, snap.Seq
 		}
 
 		for i, r := range rec.Records {
 			if r.Config != nil {
 				if err := json.Unmarshal(r.Config, &resolved); err != nil {
-					return nil, nil, fmt.Errorf("record %d: config: %w", i, err)
+					return built{}, fmt.Errorf("record %d: config: %w", i, err)
 				}
 				persisted = r.Config
 				if q == nil {
@@ -317,14 +336,24 @@ func (b *Broker) recoverQueue(name, dir string) error {
 				continue
 			}
 			if q == nil {
-				return nil, nil, fmt.Errorf("record %d: an event before any config: %w", i, wal.ErrCorrupt)
+				return built{}, fmt.Errorf("record %d: an event before any config: %w", i, wal.ErrCorrupt)
+			}
+			// Seq must continue without a gap. A record with no Seq was
+			// written before sequence numbers existed; number it now.
+			switch e := r.Event; {
+			case e.Seq == 0:
+				seq++
+			case e.Seq != seq+1:
+				return built{}, fmt.Errorf("record %d: event seq %d follows %d: %w", i, e.Seq, seq, wal.ErrCorrupt)
+			default:
+				seq = e.Seq
 			}
 			if err := q.Apply(*r.Event); err != nil {
-				return nil, nil, fmt.Errorf("record %d: %w", i, err)
+				return built{}, fmt.Errorf("record %d: %w", i, err)
 			}
 		}
 		stats = q.Stats()
-		return q, persisted, nil
+		return built{q: q, persisted: persisted, seq: seq}, nil
 	})
 	if err != nil {
 		_ = log.Close()
@@ -359,6 +388,11 @@ func encodeConfig(resolved QueueConfig) json.RawMessage {
 // more than once.
 func (b *Broker) Shutdown(ctx context.Context) error {
 	b.cancel()
+
+	// End every event stream first, so an HTTP server waiting for its
+	// streaming handlers to return is not held open until its grace period
+	// expires.
+	b.hub.close()
 
 	b.mu.RLock()
 	actors := make([]*actor, 0, len(b.queues))
@@ -499,8 +533,8 @@ func (b *Broker) startQueue(name string, cfg QueueConfig) (*actor, error) {
 		log = l
 	}
 
-	a, err := newActor(b.ctx, name, b.setup(log), func(sink queue.EventSink) (*queue.Queue, json.RawMessage, error) {
-		return queue.New(b.wiredConfig(resolved, sink)), raw, nil
+	a, err := newActor(b.ctx, name, b.setup(log), func(sink queue.EventSink) (built, error) {
+		return built{q: queue.New(b.wiredConfig(resolved, sink)), persisted: raw}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -795,7 +829,43 @@ func (b *Broker) QueueConfigOf(name string) (QueueConfig, error) {
 	if err != nil {
 		return QueueConfig{}, err
 	}
+	// CreateQueue writes a.config under b.mu, so it is read under b.mu too.
+	b.mu.RLock()
+	defer b.mu.RUnlock()
 	return a.config, nil
+}
+
+// Snapshot reports one queue's config, stats and the Seq of the last event
+// those stats reflect. Stats and Seq are read in one command, so they agree.
+func (b *Broker) Snapshot(ctx context.Context, name string) (QueueSnapshot, error) {
+	a, err := b.queueFor(name, false)
+	if err != nil {
+		return QueueSnapshot{}, err
+	}
+	out := QueueSnapshot{Name: name}
+	if err := a.do(ctx, func(q *queue.Queue) {
+		out.Stats, out.Seq = q.Stats(), a.seq
+	}); err != nil {
+		return QueueSnapshot{}, err
+	}
+	if out.Config, err = b.QueueConfigOf(name); err != nil {
+		return QueueSnapshot{}, err
+	}
+	return out, nil
+}
+
+// Subscribe opens a live view of committed events: every queue's when
+// queueName is empty, otherwise that queue's only. The queue need not exist
+// yet; a viewer can watch a queue before its first publish creates it.
+//
+// The caller must Close the subscription when done with it.
+func (b *Broker) Subscribe(queueName string) (*Subscription, error) {
+	if queueName != "" {
+		if err := validName(queueName); err != nil {
+			return nil, err
+		}
+	}
+	return b.hub.subscribe(queueName, b.opts.SubscriberBuffer)
 }
 
 // Queues lists every queue with its config and stats, sorted by name so the
@@ -811,7 +881,7 @@ func (b *Broker) Queues(ctx context.Context) ([]QueueSnapshot, error) {
 
 	out := make([]QueueSnapshot, 0, len(names))
 	for _, name := range names {
-		stats, err := b.Stats(ctx, name)
+		snap, err := b.Snapshot(ctx, name)
 		if err != nil {
 			// A queue removed between listing and reading is not an error for
 			// a listing; just leave it out.
@@ -820,14 +890,7 @@ func (b *Broker) Queues(ctx context.Context) ([]QueueSnapshot, error) {
 			}
 			return nil, err
 		}
-		cfg, err := b.QueueConfigOf(name)
-		if err != nil {
-			if errors.Is(err, ErrQueueNotFound) {
-				continue
-			}
-			return nil, err
-		}
-		out = append(out, QueueSnapshot{Name: name, Config: cfg, Stats: stats})
+		out = append(out, snap)
 	}
 	return out, nil
 }

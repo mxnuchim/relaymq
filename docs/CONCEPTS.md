@@ -21,6 +21,7 @@ where), [DECISIONS.md](DECISIONS.md) (every choice and its trade-off),
 8. [Why there are API endpoints at all](#8-why-there-are-api-endpoints-at-all)
 9. [The binary, and running it for real](#9-the-binary-and-running-it-for-real)
 10. [Surviving a crash: the write-ahead log](#10-surviving-a-crash-the-write-ahead-log)
+11. [Watching it live: server-sent events](#11-watching-it-live-server-sent-events)
 
 ---
 
@@ -825,3 +826,73 @@ systems the OS forgets the error after reporting it once, so a retry can
 in 2018). The only honest response is to stop. That queue refuses everything
 (`503 storage_unavailable`) until the broker is restarted and re-reads what is
 really on disk.
+
+---
+
+## 11. Watching it live: server-sent events
+
+Every change to a queue is already an event (section 4), and the log already
+writes them all down (section 10). Showing them to a person as they happen is
+the next step, and the UI is built on it.
+
+### Three ways to hear about changes
+
+**Polling**: ask "anything new?" every second. Simple, but mostly the answer is
+no, and anything that happens between two asks arrives late.
+
+**WebSockets**: a connection both sides can talk on. Powerful, but it is its
+own protocol with its own handshake, and a viewer has nothing to say back.
+
+**Server-sent events (SSE)**: an ordinary HTTP request whose response never
+ends. The server keeps writing lines to it, and the client reads them as they
+come:
+
+```
+data: {"queue":"emails","seq":1,"type":"published","message_id":1,...}
+
+data: {"queue":"emails","seq":2,"type":"received","message_id":1,...}
+
+: ping
+```
+
+Each event is a `data:` line followed by a blank line. A line starting with `:`
+is a comment, which clients ignore; the broker sends `: ping` every 15 seconds
+so that proxies do not close a quiet connection. Browsers have SSE built in:
+
+```js
+const events = new EventSource("http://localhost:7070/v1/events");
+events.onmessage = (e) => console.log(JSON.parse(e.data));
+```
+
+If the connection drops, `EventSource` reconnects by itself. One direction, plain
+HTTP, nothing to install: that is exactly the shape of "show me what the broker
+is doing".
+
+### Only what is on disk
+
+The broker sends an event only after the fsync that makes it durable. Before
+then, a crash could erase it, and a viewer would have seen something that, as
+far as the broker is concerned, never happened. Waiting costs one fsync, a few
+milliseconds.
+
+### Numbering, and catching up
+
+Every event carries a `seq`: 1, 2, 3… within its queue, with no gaps, carried
+across restarts and never reused. Two things follow.
+
+A gap in what you received means you missed something. And you can line a
+stream up with the queue's state: `GET /v1/queues/emails` reports the `seq` its
+counts were taken at. Open the stream first, then read the state, and ignore
+streamed events with a `seq` at or below the one the state reported. They are
+already counted. Without the number there would be no way to tell which events
+the state already includes.
+
+### Nobody waits for the slowest viewer
+
+Each stream has room for 1024 events that have not been sent yet. A viewer that
+cannot keep up, on a slow network or in a frozen browser tab, fills it. The
+broker could wait for that viewer, but then one stuck tab would slow every
+producer and consumer on the broker. Instead that stream is closed with a
+comment saying why. `EventSource` reconnects, and the viewer reads the state
+again to catch up. Missing a few events on a dashboard is a much smaller
+problem than slowing down the work it is showing.

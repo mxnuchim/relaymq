@@ -90,6 +90,16 @@ func (c Cause) String() string {
 // Event is deliberately a comparable struct — every field is a comparable type,
 // so two Events can be compared with ==, which keeps the tests simple.
 type Event struct {
+	// Queue and Seq are stamped by the broker, not by the state machine,
+	// which neither knows its own name nor needs a counter. A Queue used on
+	// its own emits them as zero values.
+	//
+	// Seq numbers a queue's events 1, 2, 3, ... with no gaps. It survives
+	// restarts (the write-ahead log stores it) and is never reused, so it
+	// can serve as a cursor. There is no ordering across queues.
+	Queue string
+	Seq   uint64
+
 	Type       EventType
 	MessageID  MessageID
 	ConsumerID string

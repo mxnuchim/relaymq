@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/mxnuchim/relaymq/internal/broker"
@@ -36,6 +37,14 @@ const maxBodyBytes = 1 << 20 // 1 MiB
 type Server struct {
 	broker *broker.Broker
 	log    *slog.Logger
+
+	// streamsDone is closed by CloseStreams to end every open event stream.
+	streamsDone chan struct{}
+	closeOnce   sync.Once
+
+	// heartbeat is how often an idle stream sends a comment line. Tests
+	// shorten it.
+	heartbeat time.Duration
 }
 
 // New returns an http.Handler serving the API.
@@ -43,7 +52,7 @@ func New(b *broker.Broker, log *slog.Logger) *Server {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{broker: b, log: log}
+	return &Server{broker: b, log: log, streamsDone: make(chan struct{}), heartbeat: DefaultHeartbeat}
 }
 
 // Handler builds the route table.
@@ -61,6 +70,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/extend", s.handleExtend)
 	mux.HandleFunc("GET /v1/queues/{name}/dead", s.handleListDead)
 	mux.HandleFunc("POST /v1/queues/{name}/dead/{id}/requeue", s.handleRequeueDead)
+	mux.HandleFunc("GET /v1/events", s.handleEvents)
+	mux.HandleFunc("GET /v1/queues/{name}/events", s.handleQueueEvents)
 
 	return mux
 }
@@ -102,6 +113,11 @@ type queueBody struct {
 	Name   string          `json:"name"`
 	Config queueConfigBody `json:"config"`
 	Stats  statsBody       `json:"stats"`
+
+	// Seq is the sequence number of the last event these stats include. A
+	// client that opens the event stream first and then reads this can skip
+	// streamed events with seq <= this.
+	Seq uint64 `json:"seq"`
 }
 
 type publishRequest struct {
@@ -226,33 +242,29 @@ func (s *Server) handlePutQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stats, err := s.broker.Stats(r.Context(), name)
+	snap, err := s.broker.Snapshot(r.Context(), name)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
+	snap.Config = cfg // exactly what this request resolved to
 
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, toQueueBody(broker.QueueSnapshot{Name: name, Config: cfg, Stats: stats}))
+	writeJSON(w, status, toQueueBody(snap))
 }
 
 func (s *Server) handleGetQueue(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 
-	cfg, err := s.broker.QueueConfigOf(name)
+	snap, err := s.broker.Snapshot(r.Context(), name)
 	if err != nil {
 		s.writeError(w, r, err)
 		return
 	}
-	stats, err := s.broker.Stats(r.Context(), name)
-	if err != nil {
-		s.writeError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, toQueueBody(broker.QueueSnapshot{Name: name, Config: cfg, Stats: stats}))
+	writeJSON(w, http.StatusOK, toQueueBody(snap))
 }
 
 func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {
@@ -418,15 +430,25 @@ func parseDeadQuery(values url.Values) (queue.DeadQuery, error) {
 		q.After = queue.MessageID(n)
 	}
 
-	switch raw := values.Get("include_bodies"); raw {
-	case "", "false", "0":
-	case "true", "1":
-		q.IncludeBodies = true
-	default:
-		return q, fmt.Errorf("include_bodies must be true or false, got %q", raw)
+	include, err := parseIncludeBodies(values.Get("include_bodies"))
+	if err != nil {
+		return q, err
 	}
-
+	q.IncludeBodies = include
 	return q, nil
+}
+
+// parseIncludeBodies reads the include_bodies flag shared by the dead-letter
+// listing and the event streams, so both accept and refuse the same values.
+func parseIncludeBodies(raw string) (bool, error) {
+	switch raw {
+	case "", "false", "0":
+		return false, nil
+	case "true", "1":
+		return true, nil
+	default:
+		return false, fmt.Errorf("include_bodies must be true or false, got %q", raw)
+	}
 }
 
 func (s *Server) handleRequeueDead(w http.ResponseWriter, r *http.Request) {
@@ -491,6 +513,7 @@ func (s *Server) messageTarget(r *http.Request) (string, queue.MessageID, error)
 func toQueueBody(snap broker.QueueSnapshot) queueBody {
 	return queueBody{
 		Name: snap.Name,
+		Seq:  snap.Seq,
 		Config: queueConfigBody{
 			LeaseMS:        snap.Config.LeaseTimeout.Milliseconds(),
 			MaxAttempts:    snap.Config.MaxAttempts,
