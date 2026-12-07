@@ -269,3 +269,34 @@ Escape in the dialog closes only the dialog, never the drawer under it.
 - **Loading.** Three placeholder rows that breathe in opacity, still under reduced motion.
 - **Not offered:** "Requeue all". There is no broker endpoint for it, and doing it row by row from the browser would be slow and could only partly succeed.
 - **"Observed since" notice:** shown on the Messages tab only. It is about the list of messages this tab has seen; the dead-letters list comes from the broker and is complete.
+
+### D-024 · 2026-12-07 09:34 WAT · PROPOSED · Failure simulation runs in the browser, on a sandbox queue
+Supersedes D-009 (a playground inside the broker) and carries out D-008 (break things on the canvas), with two of D-008's actions left out (below).
+
+- **Where it runs.** In the tab, through the public API, like any client. The broker has no special case: a simulated consumer is a consumer whose id starts with `sim-`. A crash on screen is a real abandoned lease, and the redelivery you watch is the broker's real recovery. This keeps the binary free of demo code (pillar 1) and makes the demo honest (pillar 4).
+- **Only the `sandbox` queue.** Simulations never touch another queue, so they can never ack real work. The simulator creates `sandbox` if it is missing, with short timings so failures play out in seconds: a 5s lease, 3 attempts, and backoff from 1s to 8s. An existing `sandbox` keeps its settings.
+- **The panel** docks as a third grid column, 360px wide. It is not a dialog, so the flow stays in view while you change things. It enters with the drawer's motion (gentle spring for the slide, short tween for the fade), the heading takes focus, and Escape closes it and returns focus to the opener. It holds:
+  - a SIMULATED badge and one sentence on what it does;
+  - a run bar: Start, or "Running for m:ss" with a beating orange dot and Stop;
+  - four scenarios as a pressed-state button group: Healthy, Flaky (30% fail), Overloaded (60/s into 2 slow consumers) and Drain (no publishing, 6 fast consumers). One sentence under them says what the chosen one does; a hand-tuned mix says "Your own mix";
+  - four sliders, each with the value written beside the label and in words for screen readers: publish rate (0–100/s), consumers (0–10), work per message (50ms–5s on uneven stops) and failure rate (0–100% in 5s). The hints tie each to the queue: the lease length, and the attempts before a dead letter;
+  - the consumer list (two lines each: id and counts, then what it is doing), with Slow (a pressed toggle) and Crash, or Restart once crashed;
+  - running totals: published, acked, failed, extended, abandoned, lost, plus the achieved rates. These can fall short of the settings and are shown, not hidden;
+  - a footnote: closing the tab stops the simulation, and what its consumers hold is given back.
+- **On the canvas** (D-008), a simulated consumer that this tab runs is a button. It opens a menu: Crash it, Make it slow or Back to normal speed, and Restart it once crashed. Each item has a one-line consequence ("The broker redelivers in 5s").
+  - The menu is a native `popover` in the top layer, so the flow's paint containment cannot clip it. It sits to the left of the chip, follows it on scroll, and closes when the chip leaves the viewport.
+  - It is fully keyboard-operable: arrows, Home and End; Escape and Tab close it, and focus returns to the chip.
+  - The chip shows its mode in words: "crashed" with an ✕ on a dead-dim fill, or "slow" with the turtle icon in the delayed colour. Colour is never the only signal.
+  - Simulated consumers from another tab or an earlier visit are drawn like any other consumer. They still carry SIM, but have no menu.
+- **Top bar.** "Simulate" is a primary button that opens and closes the panel. While a simulation runs it becomes "Simulating", secondary, with the beating dot, so a running simulation is visible from anywhere.
+- **Room for the flow.** While the panel is open below 1500px, the queue rail is hidden, because the flow needs at least 840px to show its consumers. The rail's links are all on the overview too. The flow's minimum width drops from 900 to 840 for the same reason. The message drawer and the toasts move left by the panel's width.
+- **Leaving.** On `pagehide`, every lease the tab holds is nacked with `fetch` `keepalive`, so nothing sits leased until its lease runs out. That includes leases a crashed consumer abandoned.
+- **The next visit.** If a run ended because its tab went away, the overview (and the panel) shows a notice:
+  - when it stopped;
+  - how many messages it gave back, or that its tab vanished without a goodbye, so any leases come back on their own;
+  - that the messages in `sandbox` are leftovers waiting for a consumer, not a stuck queue.
+  
+  Its actions are Drain it, Resume simulation and Dismiss. A run stopped by hand leaves nothing to explain.
+- **One run at a time.** A tab sees another tab's run through a heartbeat in localStorage, and says so instead of starting a second run with the same consumer names. A tab that dies without a goodbye is presumed gone after 6s without a heartbeat.
+- **Left out, with reasons.** D-008's "pause the queue" and "restart the broker" have no broker endpoint. Adding a pause or a remote restart to the API for a demo would grow the API surface that the zustand-sized north star keeps small. A real restart is one `Ctrl-C` away, and the UI already explains one when it happens.
+- **Not built:** a simulated producer per consumer, and naming producers. Producers are anonymous on the wire, so the flow shows one "Publishers" node.

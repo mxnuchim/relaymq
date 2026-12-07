@@ -6,6 +6,8 @@ import { NumberTicker } from "../primitives/NumberTicker";
 import { StateGlyph, STATE_HINT, STATE_LABEL } from "../primitives/StateGlyph";
 import { Topology } from "../topology/Topology";
 import { QueueCard } from "./QueueCard";
+import { Leftover } from "./SimPanel";
+import { usePrevious, useSimView } from "../sim";
 import s from "./Overview.module.css";
 
 const order: MsgState[] = ["ready", "leased", "delayed", "acked", "dead"];
@@ -29,6 +31,14 @@ function Totals() {
   );
 }
 
+/** A simulation from an earlier visit left work in the sandbox: say so, so it never looks stuck. */
+function SimLeftover() {
+  const prev = usePrevious();
+  const running = useSimView().status !== "idle";
+  if (prev.kind !== "closed" || running) return null;
+  return <Leftover record={prev.record} />;
+}
+
 export function Overview() {
   const names = useStore(queueNames, [], shallowArrayEqual);
   const consumers = useStore((st) => {
@@ -44,6 +54,7 @@ export function Overview() {
           {names.length} {names.length === 1 ? "queue" : "queues"} · {consumers} {consumers === 1 ? "consumer" : "consumers"} seen
         </p>
       </header>
+      <SimLeftover />
       <Totals />
       <Topology />
       <section aria-labelledby="queues-title" className={s.queues}>

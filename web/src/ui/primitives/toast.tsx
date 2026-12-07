@@ -52,7 +52,7 @@ export function Toaster() {
   return (
     <div
       aria-live="polite"
-      style={{ position: "fixed", right: 16, bottom: 16, zIndex: 50, display: "flex", flexDirection: "column", gap: 8, width: 340, pointerEvents: "none" }}
+      style={{ position: "fixed", right: "calc(var(--sim-w, 0px) + 16px)", bottom: 16, zIndex: 50, display: "flex", flexDirection: "column", gap: 8, width: 340, pointerEvents: "none" }}
     >
       <AnimatePresence initial={false}>
         {list.map((t) => (

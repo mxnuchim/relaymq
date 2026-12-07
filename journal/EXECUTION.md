@@ -548,3 +548,77 @@ Entry format:
   - crash and slow-worker actions;
   - a nack on `pagehide`;
   - wiring for the Simulate and "Start a simulation" buttons.
+
+## 2026-12-07 09:34 WAT — m6.6: failure simulation in the browser
+**Goal:** Make it possible to break things on purpose and watch the broker recover (pillar 4). Build it as a simulation that runs in the tab, through the public API, on a sandbox queue (D-024, superseding D-009).
+**Steps:**
+1. **`web/src/sim/pool.ts`.** A request pool with at most 3 in flight. Settling work (ack, nack, extend) goes before publishes, and publishes before receives. Three, because the event stream holds one of the browser's six connections to the broker and the UI's own fetches need the rest (LEARNINGS 2026-12-04 10:56).
+2. **`web/src/sim/engine.ts`.** The simulation, pure apart from the injected api, clock and random:
+   - a token-bucket producer, which never makes up more than a quarter second after a throttled tab wakes;
+   - consumers `sim-1…sim-N` that ask with `wait=0` on a 250–500ms jittered tick, and at once after finishing a job;
+   - ±25% work time, and a fail percentage that nacks;
+   - crash: abandon the lease and stop asking;
+   - slow: work 2.5 leases, extending every half lease;
+   - restart, and resizing that nacks what removed consumers held;
+   - stop, which nacks everything held, including abandoned leases;
+   - a synchronous `pagehide()` that nacks with `keepalive`;
+   - a lost lease is let go and counted, not retried;
+   - five network failures in a row stop it, with a reason;
+   - view rebuilds at most every 100ms, and at least every 500ms so the achieved rates decay.
+
+   The sandbox queue is created with a 5s lease, 3 attempts and 1–8s backoff, only if it does not exist.
+3. **`web/src/sim/record.ts` and `session.ts`.** The run's record in localStorage: a heartbeat every 2s while running; a goodbye on pagehide with how many leases were given back; a back-forward-cache return that says the run stopped. A page load classifies the record as nothing, running in another tab, or ended. Settings persist.
+4. **UI.**
+   - `SimPanel` docks as a third grid column with scenarios, sliders, the consumer list with Slow/Crash/Restart, totals, and the leftover notice (also on the overview).
+   - A `Slider` primitive.
+   - `SimChip` makes a simulated consumer on the flow a button that opens a top-layer popover menu.
+   - The top-bar Simulate button toggles the panel and shows "Simulating" while running; "Start a simulation" on the empty state starts one.
+   - The rail hides beside the panel below 1500px, and the flow's minimum width drops from 900 to 840.
+   - The drawer and the toasts move left by the panel's width.
+5. **Tests.**
+   - 32 Vitest tests: pool ×4, engine ×20 against a fake broker with real lease rules (fake timers, seeded random), record ×8.
+   - `web/e2e/sim.spec.ts` (2 tests) runs against a real broker:
+     - start from the empty state, and the sandbox has a 5s lease;
+     - a scenario, then a slider moved by keyboard;
+     - crash `sim-1` from the flow with the keyboard only, then wait for the broker's own `lease_expired` for `sim-1` on the event stream;
+     - restart, then slow `sim-2` with the mouse, then wait for `lease_extended` from `sim-2`;
+     - Stop gives every lease back within 1.5s (the lease is 5s);
+     - Escape closes the panel;
+     - a second tab refuses to start a second run;
+     - leaving the page returns the leases within 2s;
+     - a new page explains the leftovers, and "Drain it" empties the sandbox.
+6. **Fixes along the way (four in LEARNINGS):**
+   - the menu closed on any scroll, which a pointer click causes;
+   - "Failed to fetch" errors that were only the fixture tearing the broker down after the first failure;
+   - fake-timer tests hanging on a two-round-trip `start()`;
+   - an expected 404 logged as a console error, so start now reads the queue list.
+7. **Screenshot review** at 1280, 1440 and 1920, the open menu, and the leftover notice:
+   - consumers were pushed off the flow at 1280 and clipped at 1440 when the panel opened, so the rail is now hidden beside it and the flow's minimum width lowered;
+   - worker status was truncated, so it now uses shorter words on a second line;
+   - the menu screenshot had been taken mid-fade.
+
+**Result:**
+- `make gate` green (exit 0).
+- Go: 931 tests, unchanged; no Go code changed.
+- Vitest: 273 tests pass, up from 241.
+- Playwright: 13 tests pass, up from 11: the full suite in 24.3s, run under `caffeinate -i` and on mains power.
+- Initial JS: 124.1 KB gzipped (budget 150), up 8.7 KB for the simulator. It could be lazy-loaded in m6.7 if needed.
+
+**Files:**
+- web/src/sim/{pool,engine,record,session}.ts, plus their tests and fakeBroker.testutil.ts
+- web/src/ui/{sim.ts,App.tsx,App.module.css}
+- web/src/ui/views/{SimPanel.tsx,SimPanel.module.css,Overview.tsx,MessageDrawer.module.css}
+- web/src/ui/primitives/{Slider.tsx,Slider.module.css,toast.tsx}
+- web/src/ui/topology/{SimChip.tsx,SimChip.module.css,Topology.tsx,Topology.module.css,layout.ts}
+- web/e2e/sim.spec.ts
+- internal/ui/dist (rebuilt)
+- journal/{EXECUTION,LEARNINGS,INTERFACE}.md
+
+**Next:** m6.7:
+- audits: motion, keyboard, axe, contrast, VoiceOver, reduced motion;
+- the 60s performance run and the 10-minute soak, on mains power under caffeinate;
+- strict 60fps (the reducer's map copying);
+- screenshots;
+- docs: README, ARCHITECTURE, ROADMAP §3, CONCEPTS §12;
+- dependency records in DECISIONS;
+- then the final report.

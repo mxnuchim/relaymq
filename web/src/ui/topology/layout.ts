@@ -75,7 +75,11 @@ export const DIM = {
   trayH: 28,
   rowH: 28,
   rowGap: 6,
-  minWidth: 900,
+  // The narrowest the flow gets before it scrolls sideways: enough for every
+  // column at its minimum and a 130px fan of delivery edges. 840 rather than
+  // a rounder 900 so the flow still fits beside the simulation panel at
+  // 1500px (D-024).
+  minWidth: 840,
 } as const;
 
 export const MORE_ID = "+more";

@@ -295,6 +295,26 @@
   border-radius: 4px;
   padding: 0 4px;
 }
+/* A simulated consumer this tab crashed or slowed (D-024). The word says
+   it; the colour only backs it up. */
+.modeLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--text-xs);
+  color: var(--text);
+  white-space: nowrap;
+}
+.crashed {
+  border-color: rgba(240, 68, 56, 0.5);
+  background: var(--state-dead-dim);
+}
+.crashed .modeLabel svg {
+  color: var(--state-dead);
+}
+.slow .modeLabel svg {
+  color: var(--state-delayed);
+}
 .moreChip {
   background: transparent;
   border-style: dashed;

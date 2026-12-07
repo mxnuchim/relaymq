@@ -22,6 +22,8 @@ import { cubicAt, cubicD, type Box } from "./geometry";
 import { layoutTopology, lanesEqual, type LaneLayout, type Layout, type LaneInput } from "./layout";
 import { topologyLanes } from "./select";
 import { FlowEngine } from "./engine";
+import { SimChip } from "./SimChip";
+import { useSimMode } from "../sim";
 import s from "./Topology.module.css";
 
 export function formatRate(n: number): string {
@@ -286,19 +288,44 @@ function ConsumerChip({ queue, id, box, lane }: { queue: string; id: string; box
       const c = q?.consumers.get(id);
       return q && c ? consumerStatus(c, q, now) : "quiet";
     }, [queue, id, now]);
+  // Set only for a simulated consumer this tab runs; one from another tab or
+  // an earlier visit is drawn like any other consumer.
+  const mode = useSimMode(queue, id);
   const sim = isSimulated(id);
-  return (
-    <div className={[s.consumer, s[status] ?? ""].join(" ")} style={at(box, lane)} title={`${id}: ${status === "working" ? `holding ${leases} ${leases === 1 ? "lease" : "leases"}` : status === "idle" ? "seen recently, holding nothing" : "not seen for a while"}`}>
+  const cls = [s.consumer, s[status] ?? "", mode === "crashed" ? s.crashed : "", mode === "slow" ? s.slow : ""].join(" ");
+  const content = (
+    <>
       <span className={s.dot} aria-hidden="true" />
       <span className={s.consumerId}>{id}</span>
       {sim && <span className={s.sim}>SIM</span>}
+      {mode === "crashed" && (
+        <span className={s.modeLabel}>
+          <Icon name="x" size={10} /> crashed
+        </span>
+      )}
+      {mode === "slow" && (
+        <span className={s.modeLabel}>
+          <Icon name="turtle" size={11} /> slow
+        </span>
+      )}
       {status === "working" && (
         <span className={s.leases}>
           <StateGlyph state="leased" size={10} />
           {leases}
         </span>
       )}
-      {status === "quiet" && <span className={s.quietLabel}>quiet</span>}
+      {status === "quiet" && !mode && <span className={s.quietLabel}>quiet</span>}
+    </>
+  );
+  if (mode)
+    return (
+      <SimChip id={id} mode={mode} className={cls} style={at(box, lane)}>
+        {content}
+      </SimChip>
+    );
+  return (
+    <div className={cls} style={at(box, lane)} title={`${id}: ${status === "working" ? `holding ${leases} ${leases === 1 ? "lease" : "leases"}` : status === "idle" ? "seen recently, holding nothing" : "not seen for a while"}`}>
+      {content}
     </div>
   );
 }

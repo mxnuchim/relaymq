@@ -14,6 +14,9 @@ import { Icon } from "./primitives/Icon";
 import { Button } from "./primitives/Button";
 import { NumberTicker } from "./primitives/NumberTicker";
 import { setAnnouncer } from "./primitives/announce";
+import { AnimatePresence } from "motion/react";
+import { SimPanel, startSimulation, useSimNotices } from "./views/SimPanel";
+import { setSimPanel, useSimPanelOpen, useSimView } from "./sim";
 import s from "./App.module.css";
 
 // Development only: a static `import.meta.env.DEV` check lets the production
@@ -101,7 +104,7 @@ function useRestartNotice() {
   }, []);
 }
 
-function Main({ onSimulate }: { onSimulate: () => void }) {
+function Main() {
   const route = useRoute();
   const phase = useStore((st) => st.conn.phase, []);
   const everLive = useStore((st) => st.conn.liveSince !== undefined, []);
@@ -113,12 +116,35 @@ function Main({ onSimulate }: { onSimulate: () => void }) {
     return <Connecting />;
   }
   if (route.name === "queue") return <QueuePage queue={route.queue} tab={route.tab} message={route.message} />;
-  if (queueCount === 0) return <NoQueues onSimulate={onSimulate} />;
+  if (queueCount === 0) return <NoQueues onSimulate={() => startSimulation()} />;
   return <Overview />;
 }
 
+/** Opens and closes the simulation panel, and says when a simulation is running. */
+function SimulateButton({ open }: { open: boolean }) {
+  const running = useSimView().status === "running";
+  return (
+    <Button
+      variant={running ? "secondary" : "primary"}
+      size="sm"
+      aria-expanded={open}
+      aria-controls={open ? "sim-panel" : undefined}
+      className={running ? s.simulating : undefined}
+      onClick={() => setSimPanel(!open)}
+    >
+      {running ? <span className={s.simDot} aria-hidden="true" /> : <Icon name="flask" size={14} />}
+      {running ? "Simulating" : "Simulate"}
+    </Button>
+  );
+}
+
 export function App() {
-  const [, setSimOpen] = useState(false);
+  const simOpen = useSimPanelOpen();
+  // The panel's grid column stays until its exit animation has finished,
+  // so the panel slides out instead of vanishing with its column.
+  const [simColumn, setSimColumn] = useState(simOpen);
+  if (simOpen && !simColumn) setSimColumn(true);
+  useSimNotices();
   const [announcement, setAnnouncement] = useState("");
   const [inspector, setInspector] = useDevInspector();
   useRestartNotice();
@@ -132,24 +158,25 @@ export function App() {
       <a href="#main" className="skip-link">
         Skip to content
       </a>
-      <div className={s.app}>
+      <div className={[s.app, simColumn ? s.withSim : ""].join(" ")}>
         <header className={s.top}>
           <Brand />
           <Crumbs />
           <span className={s.spacer} />
           <JumpTo />
           <Rate />
-          <Button variant="primary" size="sm" onClick={() => setSimOpen(true)}>
-            <Icon name="flask" size={14} /> Simulate
-          </Button>
+          <SimulateButton open={simOpen} />
           <ConnectionPill />
         </header>
         <aside className={s.rail}>
           <Rail />
         </aside>
         <main id="main" className={s.main} tabIndex={-1}>
-          <Main onSimulate={() => setSimOpen(true)} />
+          <Main />
         </main>
+        <AnimatePresence onExitComplete={() => setSimColumn(false)}>{simOpen && <SimPanel key="sim" />}</AnimatePresence>
+        {/* Inside the grid only to inherit --sim-w; it is fixed, so it takes no cell. */}
+        <Toaster />
       </div>
       <div aria-live="polite" aria-atomic="true" className="sr-only">
         {announcement}
@@ -159,7 +186,6 @@ export function App() {
           <EventInspector onClose={() => setInspector(false)} />
         </Suspense>
       )}
-      <Toaster />
     </MotionProvider>
   );
 }

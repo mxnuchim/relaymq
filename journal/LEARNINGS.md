@@ -354,3 +354,28 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 - When a run is slow at near-zero CPU, check `pmset -g log | grep -E " Sleep | Wake "` before debugging code.
 - e2e global setup logs each step's wall time to `web/.stale-check/e2e/setup.log`, and warns past 30s.
 - Never record performance numbers from a run that spanned a sleep.
+
+## 2026-12-07 09:34 WAT — [web] A menu that closes on every scroll closes under a pointer click
+**Context:** The simulated consumer's menu opened from the keyboard and worked. Opened with a mouse click, it vanished before an item could be clicked. Playwright reported "element is not stable", then "not visible".
+**Learning:** The menu hid itself on any `scroll` event, caught in the capture phase so that it covered every scroller. A pointer click on an item first scrolls whatever is needed to bring the item into view (Playwright does this, and so do real pages with scroll anchoring or smooth scrolling). That scroll closed the menu before the click landed. The keyboard path never scrolled.
+**Rule going forward:** An anchored popup follows its anchor on scroll (re-place it in a rAF) and closes only once the anchor has left the viewport. Never close on scroll alone.
+
+## 2026-12-07 09:34 WAT — [web] A native popover escapes paint containment, but brings UA styles that centre it
+**Context:** The flow's stage uses `contain: layout paint`, and its panel has `overflow: hidden`, so a menu drawn inside a lane was clipped at the bottom lane.
+**Learning:** An element with `popover` is drawn in the top layer when shown: no ancestor's clipping, containment or transform applies, and its containing block is the viewport. It also gives light dismiss and Escape for free. The UA stylesheet sets `inset: 0; margin: auto` on popovers, which centres them, so a popover placed by script needs `inset: auto; margin: 0` before its `left` and `top` mean anything.
+**Rule going forward:** Popups anchored inside clipped or contained regions use `popover="auto"` positioned from the anchor's rect, with the UA inset and margin reset. Closing restores focus to the anchor when focus would otherwise be left nowhere.
+
+## 2026-12-07 09:34 WAT — [test] "Failed to fetch" after a test failed was the fixture killing the broker
+**Context:** The first simulation e2e run showed a "Simulation stopped: the broker stopped answering" toast, and a logged run caught five `TypeError: Failed to fetch` in 200ms. The trace's network log had no failed simulator request.
+**Learning:** The failures came after the test had already failed (the menu bug above, then a 60s timeout). When a test ends, its fixtures are torn down, and the broker fixture SIGKILLs the broker while the page is still open. The simulation then did exactly what it should: five network failures in a row, then stop and say so. The error-context snapshot is captured late enough to show that.
+**Rule going forward:** When a failed browser test shows a disconnected or stopped state, compare its timestamps with the test's first error before debugging it. The first error is the bug; what follows it may be teardown.
+
+## 2026-12-07 09:34 WAT — [test] Awaiting a call that makes several faked round trips hangs forever
+**Context:** Every simulator engine test timed out at 5s, then at 60s with a longer timeout. `start()` was awaited after `advanceTimersByTimeAsync(5)`.
+**Learning:** The fake broker answers each call after a faked `setTimeout`. `start()` makes two round trips when the queue is new (list, then create), so advancing time by one latency resolves the first and leaves the second waiting on a timer that will never fire on its own. Awaiting it then blocks the test forever.
+**Rule going forward:** With fake timers, await an async call through a helper that steps time until the promise settles (`settle()` in `engine.test.ts`), never by advancing a guessed amount first.
+
+## 2026-12-07 09:34 WAT — [web] The browser logs every 4xx fetch response as a console error, even when the code expects it
+**Context:** Starting a simulation asked `GET /v1/queues/sandbox` and created the queue on 404. The test that asserts no console errors failed on "Failed to load resource: 404".
+**Learning:** Chrome logs a failed resource load for any 4xx or 5xx response, whether or not the page handles it. The e2e rule "no console errors" therefore also forbids expected 404s.
+**Rule going forward:** Where "not found" is an expected answer, ask a question whose answer is a 200: here, the queue list. Expected refusals that cannot be avoided (a forced 500, a 409 race) are filtered by status in that test only.
