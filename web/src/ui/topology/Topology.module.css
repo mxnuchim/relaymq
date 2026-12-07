@@ -370,6 +370,10 @@
   .consumer {
     animation-name: fade;
   }
+  /* The working dot still shrinks to show the ring, but snaps. */
+  .dot {
+    transition: none;
+  }
   .queue:hover,
   .trayDead:hover {
     transform: none;

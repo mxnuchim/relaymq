@@ -68,3 +68,34 @@ describe("contrast on the black surfaces (WCAG 2.2 AA)", () => {
     }
   }
 });
+
+/** An rgba() fill composited over an opaque hex surface: what the eye actually sees. */
+function over(rgba: string, base: string): string {
+  const m = /rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/.exec(rgba);
+  if (!m) throw new Error(`not rgba: ${rgba}`);
+  const a = Number(m[4]);
+  const b = parseInt(base.slice(1), 16);
+  const ch = [Number(m[1]), Number(m[2]), Number(m[3])].map((v, i) => Math.round(v * a + ((b >> (16 - 8 * i)) & 255) * (1 - a)));
+  return `#${ch.map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+}
+
+describe("contrast on tinted fills (the simulation panel and flow, D-024)", () => {
+  const cases: [string, string, string, string, number][] = [
+    // Text.
+    ["text-muted (menu hints)", color.textMuted, "surface-3", color.surface3, 4.5],
+    ["accent (SIMULATED badge)", color.accent, "surface", color.surface, 4.5],
+    ["text (running bar)", color.text, "accent-dim over surface", over(color.accentDim, color.surface), 4.5],
+    ["text (crashed row)", color.text, "dead-dim over surface", over(color.stateDeadDim, color.surface), 4.5],
+    ["text-muted (crashed row counts)", color.textMuted, "dead-dim over surface", over(color.stateDeadDim, color.surface), 4.5],
+    ["text (crashed chip)", color.text, "dead-dim over surface-2", over(color.stateDeadDim, color.surface2), 4.5],
+    // Graphics: the crashed ✕ and the slow turtle on their chips.
+    ["state-dead icon (crashed chip)", color.stateDead, "dead-dim over surface-2", over(color.stateDeadDim, color.surface2), 3],
+    ["state-delayed icon (slow chip)", color.stateDelayed, "surface-2", color.surface2, 3],
+  ];
+  for (const [fg, fgHex, bg, bgHex, want] of cases) {
+    it(`${fg} on ${bg} is at least ${want}:1`, () => {
+      const got = contrast(fgHex, bgHex);
+      expect(got, `${fg} (${fgHex}) on ${bg} (${bgHex}) is ${got.toFixed(2)}:1, want ≥ ${want}`).toBeGreaterThanOrEqual(want);
+    });
+  }
+});

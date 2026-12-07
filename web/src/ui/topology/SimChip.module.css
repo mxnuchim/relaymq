@@ -53,6 +53,11 @@
   .menu:not(:popover-open) {
     transform: none;
   }
+  @starting-style {
+    .menu:popover-open {
+      transform: none;
+    }
+  }
 }
 .menuHead {
   margin: 0;

@@ -12,9 +12,12 @@ Working and tested: the message state machine, actor-based concurrency, the JSON
 HTTP API, long polling, exponential backoff with jitter, lease extension,
 dead-lettering with cause, publish deduplication, retention, graceful shutdown,
 **durability** (a per-queue write-ahead log with group commit, replay on
-startup, compaction and crash recovery) and **live events** over SSE.
+startup, compaction and crash recovery), **live events** over SSE, and **the
+web UI**, served by the binary at `/`.
 
-Everything runs under `go test -race ./...` with zero third-party dependencies.
+The Go code runs under `go test -race ./...` with zero third-party
+dependencies. The UI (`web/`) has its own gate, `make ui-gate`, and `make gate`
+runs both.
 
 ```bash
 gofmt -l .          # must print nothing
@@ -27,8 +30,8 @@ go test -race ./... # must pass
 - **A history archive.** The write-ahead log is compacted into a snapshot of
   *live* state, so a pruned acked message is gone from disk as well as from RAM.
   The log is for recovery, not for "what happened to message 7 last week".
-- **The UI.** `journal/INTERFACE.md` holds the design decisions; nothing is
-  built.
+- **History from before a tab opened.** The UI knows exact counts, but a
+  message's story only from the moment the tab saw it. See section 3.
 - **An SDK.** The HTTP API is the only client surface.
 - **Clustering, replication, multi-node anything.** Explicit non-goals.
 
@@ -106,19 +109,48 @@ Left for later, deliberately:
 
 ---
 
-## 3. The UI
+## 3. The UI · *done 2026-12-07*
 
 **Why third:** it is a view over that stream and needs nothing new from the
-broker.
+broker. In the end it needed one additive field: `started_at` in `/healthz`.
 
-`journal/INTERFACE.md` already holds the design decisions, tokens and component
-rules. Several are `PROPOSED` rather than `CONFIRMED` — settle the ones that
-matter before building, because they are cheap to change now and expensive later.
+What was built (code in [ARCHITECTURE.md](ARCHITECTURE.md#the-ui--internalui-and-web),
+reasons in [DECISIONS.md](DECISIONS.md#the-ui), the idea in
+[CONCEPTS.md](CONCEPTS.md#12-seeing-it-the-ui), every visual decision in
+`journal/INTERFACE.md` D-011 to D-024):
 
-The four pillars name this one "immersive": live topology, a per-message
-lifecycle timeline, and interactive failure simulation — the ability to kill a
-consumer or expire a lease from the UI and watch what the broker does. That last
-part is what makes it a teaching tool rather than a dashboard.
+- **One binary still.** The built app is embedded and served at `/`. Node is
+  needed only to change the UI, never to build or run RelayMQ.
+- **A live data layer** that keeps exact counts from the event stream, catches
+  up after a gap, a drop or a restart, and says which it was.
+- **The overview:** totals, a live flow view (publishers → queue → consumers,
+  with retries and dead letters as places) and a card per queue.
+- **A queue page:** its settings, the messages this tab has seen, and a
+  drawer with each message's timeline in plain English. ⌘K jumps to any
+  message by id.
+- **Dead letters:** paged, live, bodies on demand, optimistic requeue.
+- **Failure simulation:** producers and consumers in the tab on a `sandbox`
+  queue. Crash or slow a consumer from the flow and watch the broker recover.
+
+Measured on a 2020 M1 MacBook Pro (MacBookPro17,1) on mains power: 60 fps at about 2,500
+events/s, initial JS 124 KB gzipped (budget 150), first paint under 50 ms.
+The 10-minute memory soak is recorded in `journal/EXECUTION.md`.
+
+Left out, deliberately:
+
+- **Pausing a queue and restarting the broker from the UI** (in the original
+  D-008). Neither has a broker endpoint, and adding them for a demo would grow
+  an API the north star keeps small. A real restart is one `Ctrl-C` away, and
+  the UI explains one when it happens.
+- **History from before the tab opened.** The broker keeps none (the log is
+  compacted). Resuming from a cursor (section 2) would cover short breaks.
+- **Named producers.** Producers are anonymous on the wire, so the flow shows
+  one "Publishers" node per queue.
+- **Requeue all.** No broker endpoint, and row by row from a browser it could
+  only partly succeed.
+
+Still `PROPOSED` and waiting for Manuchim: D-012 to D-024 in INTERFACE, and the
+UI entries in DECISIONS marked so.
 
 ---
 

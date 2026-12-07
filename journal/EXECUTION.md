@@ -622,3 +622,81 @@ Entry format:
 - docs: README, ARCHITECTURE, ROADMAP §3, CONCEPTS §12;
 - dependency records in DECISIONS;
 - then the final report.
+
+## 2026-12-07 09:41 WAT — m6.7 in progress: performance measured, docs written, audits prepared
+**Goal:** m6.7: polish, measurement and docs (plan in the m6 brief). This entry marks the halfway point while the 10-minute soak runs.
+**Steps so far:**
+1. **Profiled 20s run on mains power:** 60.0 fps at 2,567 events/s; p95 and p99 16.8ms; no frame over 33ms; first paint 44ms.
+   - The hottest function is the reducer's copy-on-write `queue()`, about 27ms of main thread per second. It copies a queue's message and consumer maps once per flush.
+   - Left as it is, and documented in ARCHITECTURE as the first place to look if the budget tightens. Rewriting the reducer's immutability this late is not worth the risk now that the budget is met.
+   - The 58.4 fps recorded in m6.3 was very likely on battery (see LEARNINGS 2026-12-04 16:15). Not proven, since that run's power source was not logged.
+2. **Full 60s run (`make perf`, under `caffeinate -i`, mains power):**
+   - 59.9 fps at 2,534 events/s;
+   - p50 16.7ms; p95 and p99 16.8ms; worst frame 33.4ms; 3 of 3,598 frames over 33ms;
+   - first paint 48ms;
+   - main thread: 90ms of script, 32ms of style and 10ms of layout per second; 329ms of tasks per second in all.
+
+   The 10-minute soak is running.
+3. **Docs.**
+   - CONCEPTS §12 "Seeing it: the UI": exact counts against observed history, catching up, throttled numbers, honest simulation.
+   - ARCHITECTURE: a UI section, a new diagram `docs/diagrams/ui-data-flow.svg`, and file map entries.
+   - ROADMAP §3 marked done, with what was built, the measured numbers and what was left out.
+   - README: the UI in the intro and the quickstart ("Open http://localhost:7070", Simulate), the layout table, and the perf row (plug in, `caffeinate -i`).
+   - The README screenshot (`docs/images/ui.png`) is still to come.
+4. **Audits prepared.**
+   - `tokens.test.ts` gained 8 contrast checks for D-024's tinted fills, compositing each `rgba` fill onto its surface. All pass.
+   - `web/e2e/a11y.spec.ts`: axe (WCAG 2.0–2.2 A and AA) on every screen and overlay; every Tab stop on screen with a focus indicator; no transform animation under reduced motion, spinners excepted per D-012.
+   - Not run yet, so they do not compete with the soak for CPU.
+
+**Next:**
+- the soak result;
+- run the audits and fix what they find;
+- measure dependency sizes for DECISIONS;
+- the README screenshot and a final screenshot review;
+- the closing m6.7 entry and the final report.
+
+## 2026-12-07 09:58 WAT — m6.7 done: audits, measurement, docs. Milestone 6 complete
+**Goal:** Finish m6.7 (polish, measurement and docs) and close milestone 6.
+**Steps since 09:41:**
+1. **10-minute soak** at about 2,500 events/s, mains power, `caffeinate -i`. The JS heap peaked at 24.9MB in the first five minutes and at 24.9MB in the second five, so memory is flat.
+2. **Audits run, and what they fixed** (D-025, three LEARNINGS):
+   - axe, WCAG 2.0–2.2 A and AA, on 8 states: the empty state, overview, queue page, drawer, dead letters with a body open, the jump dialog with an error, the running simulation panel, and the canvas menu.
+     - Contrast failures were fades caught mid-way; the helper now waits for animations.
+     - `scrollable-region-focusable`: the curl line takes a Tab stop.
+     - `label-content-name-mismatch` on the queue node, the dead tray and the sim chips: names are now built from visible text.
+   - Keyboard: every Tab stop is on screen and shows a focus ring.
+   - Reduced motion: no transform changes in any running animation. Fixed the halo (script animation), the flow dots (transition) and the menu's `@starting-style`.
+   - Contrast: 8 new token pairs for D-024's tinted fills, composited onto their surfaces. All pass.
+   - VoiceOver: not possible from here. Left for Manuchim, with what to listen for, in the final report.
+3. **Dependency sizes measured** from the production sourcemap and recorded in DECISIONS (PROPOSED):
+   - react-dom about 64KB gzipped; react about 2.5KB plus scheduler about 1KB;
+   - motion about 13KB initial and about 33KB lazy;
+   - fonts: Geist Latin 28.7KB, Geist Mono Latin 22.6KB woff2.
+4. **Screenshots.**
+   - Reviewed at 1280, 1440 and 1920 for overview, queue and drawer, dead letters and the simulation.
+   - Found and fixed one bug: in the simulation panel at 1600px, a consumer's name broke mid-word ("sim-" / "1") once its tally grew. Name and tally now stay whole and wrap as units.
+   - README image `docs/images/ui.png`: 1600×960, Flaky running beside a real queue, taken with finite animations settled.
+5. **One test updated, not weakened:** `overview.spec.ts` matched the queue node's name as `^demo: `. The computed name is now `demo : …` (a space between flex children), so the pattern allows spacing before the colon.
+
+**Result:**
+- **Gates green:** gofmt clean, vet silent, `go test -race`: 931 Go tests (unchanged), Vitest 281, Playwright 16 of 16, stale check passes.
+- **Budgets, all met:**
+  - 59.9 fps at 2,534 events/s over 60s; p95 16.8ms, worst 33.4ms;
+  - memory flat over 10 minutes (24.9MB peak in both halves);
+  - first paint 48ms;
+  - initial JS 124.2KB gzipped (budget 150KB), CSS 9.1KB, Motion 33.1KB lazy.
+
+**Files:**
+- `docs/images/ui.png` (new);
+- `web/e2e/a11y.spec.ts` (new);
+- `web/src/ui/views/SimPanel.module.css`, `ConnectionPill.tsx`;
+- `web/src/ui/primitives/CopyCommand.tsx`;
+- `web/src/ui/topology/Topology.tsx`, `Topology.module.css`, `SimChip.tsx`, `SimChip.module.css`;
+- `web/src/tokens/tokens.test.ts`, `web/e2e/overview.spec.ts`;
+- `internal/ui/dist`;
+- the docs from 09:41 (README, ARCHITECTURE, CONCEPTS, ROADMAP, DECISIONS, `docs/diagrams/ui-data-flow.svg`).
+
+**Next:**
+- Manuchim reviews the PROPOSED decisions: INTERFACE D-010, D-012 to D-025, and the m6 entries in DECISIONS.
+- Manuchim runs a VoiceOver spot check.
+- Deferred: the reducer's per-flush map copy (about 27ms/s at 2,500 events/s) is the first place to look if the frame budget tightens.

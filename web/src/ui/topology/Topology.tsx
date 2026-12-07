@@ -213,23 +213,31 @@ function QueueNode({ lane }: { lane: LaneLayout }) {
   const consumers = useStore((st) => st.queues.get(lane.queue)?.consumers.size ?? 0, [lane.queue]);
   const syncing = useStore((st) => st.queues.get(lane.queue)?.sync === "resyncing", [lane.queue]);
   if (!stats) return null;
-  const label = `${lane.queue}: ${stats.ready} ready, ${stats.leased} leased, ${stats.delayed} delayed, ${stats.dead} dead; ${consumers} ${consumers === 1 ? "consumer" : "consumers"} seen. Open the queue.`;
+  // The link's name is built from what it shows, in the same order, with the
+  // rest added as screen-reader text: "emails: 8 ready, 1 leased, 1 delayed,
+  // 0 dead; 2 consumers seen. Open the queue." An aria-label would replace the
+  // visible words, and voice control users say what they see (WCAG 2.5.3).
   return (
-    <a className={s.queue} style={at(lane.node, lane)} href={href({ name: "queue", queue: lane.queue, tab: "messages" })} aria-label={label}>
+    <a className={s.queue} style={at(lane.node, lane)} href={href({ name: "queue", queue: lane.queue, tab: "messages" })}>
       <span className={s.queueHead}>
         <span className={s.queueName}>{lane.queue}</span>
+        <span className="sr-only">: </span>
         {syncing && <span className={s.syncing}>syncing</span>}
       </span>
-      <span className={s.queueStats} aria-hidden="true">
+      <span className={s.queueStats}>
         <span className={s.stat}>
           <StateGlyph state="ready" size={11} />
           <NumberTicker value={stats.ready} />
           <span className={s.statLabel}>ready</span>
         </span>
+        <span className="sr-only">, </span>
         <span className={s.stat}>
           <StateGlyph state="leased" size={11} />
           <NumberTicker value={stats.leased} />
           <span className={s.statLabel}>leased</span>
+        </span>
+        <span className="sr-only">
+          , {stats.delayed} delayed, {stats.dead} dead; {consumers} {consumers === 1 ? "consumer" : "consumers"} seen. Open the queue.
         </span>
       </span>
     </a>
@@ -269,13 +277,14 @@ function DeadTray({ lane }: { lane: LaneLayout }) {
       className={[s.tray, s.trayDead, dead > 0 ? s.trayDeadBusy : ""].join(" ")}
       style={at(lane.dead, lane)}
       href={href({ name: "queue", queue: lane.queue, tab: "dead" })}
-      aria-label={`${dead} dead letters in ${lane.queue}. Open them.`}
     >
       <span className={s.trayGlyph}>
         <StateGlyph state="dead" size={11} />
       </span>
       <NumberTicker value={dead} />
       <span className={s.trayLabel}>dead</span>
+      {/* Named from the visible "N dead", then the context (WCAG 2.5.3). */}
+      <span className="sr-only"> letters in {lane.queue}. Open them.</span>
     </a>
   );
 }

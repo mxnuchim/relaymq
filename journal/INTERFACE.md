@@ -300,3 +300,16 @@ Supersedes D-009 (a playground inside the broker) and carries out D-008 (break t
 - **One run at a time.** A tab sees another tab's run through a heartbeat in localStorage, and says so instead of starting a second run with the same consumer names. A tab that dies without a goodbye is presumed gone after 6s without a heartbeat.
 - **Left out, with reasons.** D-008's "pause the queue" and "restart the broker" have no broker endpoint. Adding a pause or a remote restart to the API for a demo would grow the API surface that the zustand-sized north star keeps small. A real restart is one `Ctrl-C` away, and the UI already explains one when it happens.
 - **Not built:** a simulated producer per consumer, and naming producers. Producers are anonymous on the wire, so the flow shows one "Publishers" node.
+
+### D-025 · 2026-12-07 09:58 WAT · PROPOSED · Accessible names come from what is on screen; reduced motion has no moving parts at all
+Found by the m6.7 audits (axe and a reduced-motion check in `web/e2e/a11y.spec.ts`).
+
+- **Names are built from visible text.** A control whose name differs from its words breaks voice control: the user says what they see, and nothing matches (WCAG 2.5.3, Label in Name). So the flow's queue node, its dead tray and the simulated consumer chips have no `aria-label`. Their name is their visible content in the same order, with the rest added as screen-reader-only text: "emails: 8 ready, 1 leased, 1 delayed, 0 dead; 2 consumers seen. Open the queue." The same rule applies to every new control.
+- **A scrollable code line is focusable.** The one-line curl in the empty state scrolls sideways on narrow screens, so it takes a Tab stop, and keyboard users can scroll it.
+- **Reduced motion, completed.** Under `prefers-reduced-motion`, nothing changes position or size, including three things the first version missed:
+  - the connection pill's halo is a fixed ring that pulses only in opacity;
+  - a token's dot on the flow changes colour without a transition;
+  - the canvas menu opens with a fade and no slide (its `@starting-style` also has to drop the transform).
+
+  Spinners still turn (D-012).
+- **Consumer rows in the simulation panel** keep the name and the tally whole. When the row is narrow, the tally moves under the name instead of either breaking mid-word.

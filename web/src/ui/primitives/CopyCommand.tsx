@@ -33,7 +33,9 @@ export function CopyCommand({ command, label }: { command: string; label?: strin
       <span aria-hidden="true" style={{ color: "var(--text-muted)", userSelect: "none" }}>
         $
       </span>
-      <code style={{ flex: 1, overflowX: "auto", whiteSpace: "nowrap", padding: "4px 0" }} aria-label={label}>
+      {/* Focusable because it scrolls sideways: a keyboard user must be able to
+          reach the end of a long command (WCAG 2.1.1, axe scrollable-region-focusable). */}
+      <code tabIndex={0} style={{ flex: 1, overflowX: "auto", whiteSpace: "nowrap", padding: "4px 0" }} aria-label={label}>
         {command}
       </code>
       <button

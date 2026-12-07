@@ -28,7 +28,7 @@ test("the curl.sh walkthrough draws its queue in the flow, at 1280, 1440 and 192
 
   const flow = page.getByRole("region", { name: "Flow" });
   await expect(flow.getByRole("group", { name: `Queue ${queue}` }), "a lane for the queue").toBeVisible();
-  await expect(flow.getByRole("link", { name: new RegExp(`^${queue}: `) }), "its queue node").toBeVisible();
+  await expect(flow.getByRole("link", { name: new RegExp(`^${queue}\\s*: `) }), "its queue node").toBeVisible();
   await expect(flow.getByRole("link", { name: /dead letters in/ }), "its dead tray").toBeVisible();
 
   for (const width of [1280, 1440, 1920]) {

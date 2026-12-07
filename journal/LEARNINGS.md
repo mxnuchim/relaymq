@@ -379,3 +379,21 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** Starting a simulation asked `GET /v1/queues/sandbox` and created the queue on 404. The test that asserts no console errors failed on "Failed to load resource: 404".
 **Learning:** Chrome logs a failed resource load for any 4xx or 5xx response, whether or not the page handles it. The e2e rule "no console errors" therefore also forbids expected 404s.
 **Rule going forward:** Where "not found" is an expected answer, ask a question whose answer is a 200: here, the queue list. Expected refusals that cannot be avoided (a forced 500, a 409 race) are filtered by status in that test only.
+
+## 2026-12-07 09:58 WAT — [web] An aria-label that replaces visible text fails Label in Name
+**Context:** axe flagged `label-content-name-mismatch` on the flow's queue node, its dead tray and the simulated consumer chips. Each had a helpful `aria-label` ("emails: 8 ready, …") that did not start with the words on screen.
+**Learning:** `aria-label` replaces the element's content as its accessible name. A voice-control user says the words they see ("click emails"), and if the name does not contain them, nothing matches. A longer, better-worded label is worse than the plain visible text. Computed names also put spaces between flex children ("emails : 8 ready , …"), so a test that matches a name needs `\s*` around punctuation.
+**Rule going forward:** Never put an `aria-label` on an element with visible text. Build the name from the visible content plus `sr-only` spans for what the eye gets from layout. Match names in tests with patterns that ignore spacing around punctuation.
+
+## 2026-12-07 09:58 WAT — [test] axe measures colour contrast mid-animation
+**Context:** The first axe run failed colour contrast on text that passes when it is at rest (checked in `tokens.test.ts`).
+**Learning:** axe reads the computed colours at the moment it runs. Text that is fading in has a lower opacity then, so its contrast is lower. Entering panels and toasts were caught partway through.
+**Rule going forward:** Before an axe check, wait for the page's finite animations to finish (`document.getAnimations()` with a finite end time, then `.finished`). Infinite ones (the live dot, spinners) are left running.
+
+## 2026-12-07 09:58 WAT — [web] Reduced-motion gaps hide in `@starting-style`, script animations and plain transitions
+**Context:** The CSS had a `prefers-reduced-motion` block for every keyframe animation, and the screens looked still. A check that lists `document.getAnimations()` and compares transforms between keyframes still found three moving things.
+**Learning:**
+- An `@starting-style` rule is the start of a transition, so a transform in it slides even when the element's own animation is switched off.
+- An animation started from script (`element.animate`, here the connection halo) ignores the stylesheet's media query.
+- A `transition` on a property that changes (the flow's dots) is an animation too, and needs its own `transition: none`.
+**Rule going forward:** Test reduced motion by listing running animations and transitions under the emulated preference, not by looking. Every script-started animation checks `matchMedia('(prefers-reduced-motion: reduce)')` itself.

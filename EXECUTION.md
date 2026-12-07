@@ -10,3 +10,9 @@ its way there; it is intentionally not a second copy.
 ## 2026-11-05 19:05 WAT
 M0 (Go module + CLI skeleton) and the M1a scaffolding (internal/queue types,
 signatures and 28 failing tests) were logged in `journal/EXECUTION.md` on this date.
+
+## 2026-12-07 09:42 WAT
+m6.6 (failure simulation, commit 9438456) and the first half of m6.7 (performance measured, docs, audits prepared) are logged in `journal/EXECUTION.md` (entries 2026-12-07 09:34 and 09:41).
+
+## 2026-12-07 09:58 WAT
+m6.7 closed and milestone 6 complete: see `journal/EXECUTION.md` (2026-12-07 09:58) for the audits, the soak result and the final numbers.

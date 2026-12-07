@@ -66,11 +66,19 @@ export function ConnectionPill() {
       const t = performance.now();
       if (t - last < 400 || !halo.current) return;
       last = t;
+      // Reduced motion keeps the pulse but drops the growth: the halo only
+      // fades, at a fixed size (INTERFACE D-012: transforms off, opacity kept).
+      const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
       halo.current.animate(
-        [
-          { opacity: 0.55, transform: "scale(0.6)" },
-          { opacity: 0, transform: "scale(1.6)" },
-        ],
+        still
+          ? [
+              { opacity: 0.45, transform: "scale(1.3)" },
+              { opacity: 0, transform: "scale(1.3)" },
+            ]
+          : [
+              { opacity: 0.55, transform: "scale(0.6)" },
+              { opacity: 0, transform: "scale(1.6)" },
+            ],
         { duration: duration.large * 1.5, easing: `cubic-bezier(${ease.enter.join(",")})` },
       );
     });

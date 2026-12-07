@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 400" width="880" height="400" role="img" aria-label="How the UI gets its data: the broker's event stream is parsed by client.ts, folded into one store by the reducer, and read by React views at most ten times a second and by the flow canvas every frame. The simulator talks to the broker through the same public API as any client.">
+  <rect width="880" height="400" fill="#0A0A0A"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#8A8A8A"/>
+    </marker>
+    <marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#FF6A00"/>
+    </marker>
+  </defs>
+  <text x="40" y="38" fill="#F5F5F5" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="17" font-weight="600">The UI is a client: one stream in, one store, two kinds of view</text>
+
+  <!-- broker -->
+  <rect x="40" y="70" width="150" height="250" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="60" y="98" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="13">relaymq</text>
+  <text x="60" y="120" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">the broker</text>
+  <text x="60" y="160" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="11">GET /v1/events</text>
+  <text x="60" y="180" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="11">GET /v1/queues</text>
+  <text x="60" y="200" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="11">GET /healthz</text>
+  <text x="60" y="270" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="11">POST publish,</text>
+  <text x="60" y="288" fill="#F5F5F5" font-family="ui-monospace, Menlo, monospace" font-size="11">receive, ack…</text>
+
+  <!-- client -->
+  <rect x="250" y="70" width="170" height="140" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="270" y="98" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="13">client.ts</text>
+  <text x="270" y="122" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">parse the stream</text>
+  <text x="270" y="142" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">catch up: stream first,</text>
+  <text x="270" y="160" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">then state, then seq &gt; it</text>
+  <text x="270" y="182" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">reconnect 2s → 15s</text>
+
+  <!-- store -->
+  <rect x="480" y="70" width="170" height="140" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="500" y="98" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="13">reducer + store</text>
+  <text x="500" y="122" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">exact counts</text>
+  <text x="500" y="142" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">observed message stories</text>
+  <text x="500" y="162" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">consumers, rates</text>
+  <text x="500" y="182" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">one batch per frame</text>
+
+  <!-- views -->
+  <rect x="710" y="70" width="130" height="64" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="726" y="96" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="13" font-weight="600">React views</text>
+  <text x="726" y="118" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">≤ 10 times a second</text>
+  <rect x="710" y="146" width="130" height="64" rx="8" fill="#121212" stroke="#262626"/>
+  <text x="726" y="172" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="13" font-weight="600">Flow canvas</text>
+  <text x="726" y="194" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">every frame</text>
+
+  <!-- simulator -->
+  <rect x="250" y="250" width="400" height="70" rx="8" fill="#121212" stroke="rgba(255,106,0,0.45)"/>
+  <text x="270" y="278" fill="#FF6A00" font-family="ui-monospace, Menlo, monospace" font-size="13">sim/ · SIMULATED</text>
+  <text x="270" y="300" fill="#F5F5F5" font-family="system-ui, sans-serif" font-size="12">producers and sim-N consumers on the sandbox queue, ≤ 3 requests in flight</text>
+
+  <!-- arrows -->
+  <path d="M190 140 H246" stroke="#8A8A8A" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+  <path d="M420 140 H476" stroke="#8A8A8A" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+  <path d="M650 102 H706" stroke="#8A8A8A" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+  <path d="M650 178 H706" stroke="#8A8A8A" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+  <path d="M250 285 H194" stroke="#FF6A00" stroke-width="1.5" fill="none" marker-end="url(#o)"/>
+
+  <text x="40" y="360" fill="#8A8A8A" font-family="system-ui, sans-serif" font-size="12">Its events come back on the same stream as everyone else's: the flow shows the broker reacting, not the simulator's own idea of it.</text>
+</svg>

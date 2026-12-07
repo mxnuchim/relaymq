@@ -656,6 +656,65 @@ notification always carries the latest state. INTERFACE D-019 records the
 visible side.
 **Cost:** under load, numbers lag the canvas by up to 100 ms.
 
+### Failure simulation runs in the browser, through the public API · *PROPOSED*
+The Simulate panel runs producers and consumers in the page, against a queue
+called `sandbox`, using the same HTTP API as any client
+(`web/src/sim`). This replaces INTERFACE D-009, which put a playground inside
+the broker.
+**Why:** the broker stays free of demo code, so the binary is the product and
+nothing else (pillar 1). And the demo cannot lie. A crashed consumer really
+abandons a lease, and the redelivery on screen is the broker's real recovery,
+read back from the same event stream as everything else. Simulations touch
+only `sandbox`, so they can never ack real work. The simulator creates that
+queue with a 5s lease and 1–8s backoff so failures play out in seconds, and
+leaves an existing `sandbox` as it is.
+**Cost:** a simulation lives only as long as its tab. Closing the tab stops it.
+Its leases are given back with `fetch` `keepalive` nacks on `pagehide`, and
+the next visit explains what was left in `sandbox`. Pausing a queue and
+restarting the broker, both in the original D-008, are not offered: neither has
+an endpoint, and adding them for a demo would grow the API.
+
+### The simulator holds at most three requests and never long-polls · *PROPOSED*
+**Why:** over HTTP/1.1 a browser opens at most six connections to one host,
+and the event stream holds one for good. Simulated consumers that long-polled
+would each pin a connection for up to 20 seconds, and the UI's own fetches
+would queue behind them. So every simulator request goes through one pool of
+three (acks, nacks and extends first, then publishes, then receives), and
+idle consumers ask with `wait=0` every 250–500ms, jittered.
+**Cost:** an idle simulated consumer picks up new work up to half a second
+late, and the simulator makes more requests than long-polling would. At most
+about 30 a second when idle, all on localhost.
+
+### Every UI dependency, with its reason and measured size · *PROPOSED*
+Go stays standard library only. The UI has five runtime dependencies and
+eleven development ones, with no UI kit, no CSS-in-JS, no state library and no
+virtualisation library.
+
+The sizes were measured on 2026-12-07 from a source-mapped production build.
+Each package's share of a chunk's raw bytes is applied to that chunk's gzip
+size. The whole initial JS is 124.2 KB gzipped, against a 150 KB budget.
+
+| Runtime | Version | Ships | Why |
+|---|---|---|---|
+| `react-dom` | 19.3.1 | ~64 KB gz, initial | Rendering. The cost recorded under "Vite + React" above. |
+| `react` | 19.3.1 | ~2.5 KB gz (+1 KB `scheduler`) | As above. |
+| `motion` | 14.14.0 | ~13 KB gz initial (`m`, `AnimatePresence`, `LazyMotion`); ~33 KB gz lazy (`domMax`, loaded after first paint) | Springs, exit animations and layout (FLIP) transitions, with `reducedMotion="user"` honoured in one place. Writing FLIP and exit-before-unmount by hand is the code this replaces. |
+| `@fontsource-variable/geist` | 5.3.0 | 28.7 KB woff2 for Latin, plus other scripts only if a page uses them (`unicode-range`) | The confirmed UI face (D-011), bundled so the app makes no font request beyond the broker. |
+| `@fontsource-variable/geist-mono` | 5.3.0 | 22.6 KB woff2 for Latin, as above | The confirmed mono face, for ids, counts and code. |
+
+| Development (none of it ships) | On disk | Why |
+|---|---|---|
+| `vite`, `@vitejs/plugin-react` | 2.7 MB | Build and dev server with a streaming proxy to the broker. |
+| `typescript` | 24 MB | Strict types (`noUncheckedIndexedAccess`). |
+| `eslint`, `typescript-eslint`, `eslint-plugin-react-hooks` | 7.7 MB | Lint, including `exhaustive-deps` on `useStore`, which caught a stale-selector bug class (LEARNINGS 2026-12-04). |
+| `vitest` | 3.0 MB | Unit tests, with the same transform as the build. |
+| `@testing-library/react`, `jsdom` | 12.4 MB | The few hook tests that need a DOM. |
+| `@playwright/test` | 60 KB (+ a Chromium download) | End-to-end and performance tests against the real binary. |
+| `@axe-core/playwright` | 64 KB | The accessibility audit (`e2e/a11y.spec.ts`). |
+
+**Cost:** `web/node_modules` is 198 MB. It is needed only to change the UI,
+never to build or run RelayMQ, because the built bundle is committed.
+
 ---
 
 ## Proposed, not yet built

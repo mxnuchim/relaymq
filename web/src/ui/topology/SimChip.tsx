@@ -136,11 +136,12 @@ export function SimChip({ id, mode, className, style, children }: { id: string; 
         aria-haspopup="menu"
         aria-expanded={expanded}
         aria-controls={menuId}
-        aria-label={`${id}, ${state} consumer. Actions`}
         onClick={open}
         data-testid={`sim-chip-${id}`}
       >
         {children}
+        {/* Named from what the chip shows, then the rest (WCAG 2.5.3). */}
+        <span className="sr-only">, {state} consumer. Actions</span>
       </button>
       <div ref={menu} id={menuId} popover="auto" role="menu" aria-label={`Do something to ${id}`} className={s.menu} style={{ width: MENU_W }} onKeyDown={onMenuKey}>
         <p className={s.menuHead} aria-hidden="true">

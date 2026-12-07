@@ -9,7 +9,8 @@ Read [CONCEPTS.md](CONCEPTS.md) first if the words *lease*, *actor*, *channel* o
 
 Four layers, each knowing only the one below it. Beside layer 2 sits
 `internal/wal`, the write-ahead log. Only the broker uses it, and it knows
-nothing about concurrency either.
+nothing about concurrency either. The web UI ([below](#the-ui--internalui-and-web))
+is a client of layer 3, served by the binary but outside the layers.
 
 ![cmd/relaymq over internal/httpapi over internal/broker over internal/queue](diagrams/layers.svg)
 
@@ -54,6 +55,21 @@ internal/httpapi/            ← layer 3: the wire
   stream.go     the SSE endpoints                                      219
   server_test.go             endpoint and error-mapping tests         1372
   stream_test.go             stream format, endings, heartbeats        397
+
+internal/ui/                 ← serves the web UI, embedded
+  ui.go         index.html with the CSP, hashed assets, cache headers   97
+  dist/         the built app (committed; `make ui-check` keeps it honest)
+
+web/                         ← the UI's source (Node only to change it)
+  src/data/     pure data layer: stream parser, client, reducer, store
+  src/sim/      the failure simulator: pool, engine, record, session
+  src/ui/       React views, the flow canvas, primitives, the router
+  src/tokens/   design tokens, the one source for colours, type, motion
+  e2e/          Playwright, each test against the real binary
+  fixtures/     streams recorded from the real broker, for the tests
+
+tools/loadgen/               a load fleet for the UI's performance budgets
+tools/fixtures/              records the fixtures in web/fixtures
 
 docs/                        this documentation
 examples/curl.sh             the whole flow against a live broker
@@ -669,6 +685,90 @@ full 10-second grace period.
 The wiring lives in `run(args, env, stdout, stderr) int` so it is testable
 without building a process; `main` is three lines that call it and exit with its
 status.
+
+---
+
+## The UI — `internal/ui` and `web/`
+
+The UI is a client like any other: it reads `/v1/events` and calls the public
+API, and the broker has no code for it beyond serving its files. It is a
+static React app, built by Vite into `internal/ui/dist`. That directory is
+committed and embedded with `go:embed`, so `go build` still makes the whole
+product with no Node installed.
+
+![the browser reads the stream, folds events into one store, and renders views and a canvas from it](diagrams/ui-data-flow.svg)
+
+### Serving it
+
+`cmd/relaymq` puts a prefix check in front of the API's mux: `/v1/…` and
+`/healthz` go to the API, unchanged, and everything else to `internal/ui`.
+That handler serves `index.html` at `/` with a strict Content-Security-Policy
+(`connect-src 'self'`, no inline script or style), and hashed assets with a
+year-long immutable cache. The app uses hash routes (`#/q/emails/m/42`), so
+the server never has to guess whether a path is an app route or a missing file.
+
+### The data layer (`web/src/data`): pure, and tested on real recordings
+
+```
+sse.ts        incremental text/event-stream parser: data, comments, retry
+client.ts     the connection: fetch + ReadableStream, reconnect with jittered
+              backoff (2s → 15s), catch-up (stream first, then snapshots,
+              then events above each snapshot's seq), restart detection
+reducer.ts    (state, events) → state. Exact counts per queue; observed message
+              tracks (capped at 5,000 a queue); inferred consumers; 60s series
+store.ts      holds the state; batches events per animation frame (250ms
+              timers in a hidden tab); notifies views at most every 100ms
+selectors.ts  derived values for views; explain.ts the plain-English "why";
+              jump.ts the ⌘K resolver; dead.ts the dead-letter list's reducer
+```
+
+The reducer is copy-on-write per flush: the first event of a frame that touches
+a queue copies that queue's maps once, and the rest of the frame mutates the
+copy. Views can therefore compare states by identity. This copying is the
+reducer's largest cost under load (about 27ms per second at 2,500 events/s),
+and it is the first place to look if the budget ever tightens.
+
+The tests replay streams recorded from the real binary by `tools/fixtures`
+(`web/fixtures/*.json`), including restarts, a `kill -9`, and a real `dropped`
+ending, rather than event sequences written by hand.
+
+### Views (`web/src/ui`)
+
+React components read the store through `useStore(select, deps)`, a
+`useSyncExternalStore` wrapper whose `deps` array is checked by the
+`react-hooks/exhaustive-deps` lint rule, so a selector can never close over a
+stale prop. The flow view is the exception to "everything is React": nodes and
+edges are HTML and SVG, but every moving token is painted on one canvas by
+`topology/engine.ts`, which takes events straight from the store's flush
+listener. Layout, choreography, the particle field and the 1-in-N sampler are
+pure modules with their own tests.
+
+### The simulator (`web/src/sim`)
+
+Failure simulation runs in the tab against the `sandbox` queue, through the
+public API, so what you see is the broker's real behaviour.
+
+```
+pool.ts     at most 3 requests in flight; settle > publish > receive
+engine.ts   token-bucket producer; sim-N consumers polling with wait=0 on a
+            jittered tick; crash (abandon the lease), slow (extend it);
+            stop and pagehide nack what is held (keepalive on pagehide)
+record.ts   a localStorage heartbeat, so another tab or the next visit can
+            tell "running elsewhere" from "left over"
+session.ts  the one Simulation for the tab, wired to the browser
+```
+
+Three requests, and no long polls, because the browser allows six
+connections per host over HTTP/1.1. The event stream holds one, and the UI's
+own fetches need the rest.
+
+### Testing it
+
+| | |
+|---|---|
+| `npm test` | Vitest: the parser, reducer, store, selectors, layout and simulator, mostly on recorded fixtures or fake timers. |
+| `npx playwright test` | Each test starts the real binary on a free port with its own data dir. Covers the curl walkthrough, the queue page and drawer, dead letters, recovery from SIGTERM and `kill -9`, and simulation. Every test fails on any console error. |
+| `make perf` | 60s at ≥2,000 events/s from `tools/loadgen`, frame times from `requestAnimationFrame`, and a 10-minute JS heap soak through the Chrome DevTools Protocol. |
 
 ---
 

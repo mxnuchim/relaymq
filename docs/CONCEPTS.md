@@ -22,6 +22,7 @@ where), [DECISIONS.md](DECISIONS.md) (every choice and its trade-off),
 9. [The binary, and running it for real](#9-the-binary-and-running-it-for-real)
 10. [Surviving a crash: the write-ahead log](#10-surviving-a-crash-the-write-ahead-log)
 11. [Watching it live: server-sent events](#11-watching-it-live-server-sent-events)
+12. [Seeing it: the UI](#12-seeing-it-the-ui)
 
 ---
 
@@ -896,3 +897,88 @@ producer and consumer on the broker. Instead that stream is closed with a
 comment saying why. `EventSource` reconnects, and the viewer reads the state
 again to catch up. Missing a few events on a dashboard is a much smaller
 problem than slowing down the work it is showing.
+
+---
+
+## 12. Seeing it: the UI
+
+Open `http://localhost:7070` and the broker shows you itself. The page is a
+reader of the event stream from section 11, plus a few API calls. It knows
+nothing the API does not tell any other client. This section is about the one
+idea that shapes everything on it: **some things the page knows exactly, and
+some things it only saw**.
+
+### Exact: the counts
+
+When the page connects, it opens the stream first and then reads each queue's
+state. It ignores every streamed event whose `seq` is at or below the one the
+state reported, and applies the rest one by one (section 11). From then on,
+every event changes the counts in exactly one way:
+
+| Event | Changes |
+|---|---|
+| published | ready +1 (or delayed +1, if it was published with a delay) |
+| received | ready −1, leased +1 |
+| acked | leased −1, acked +1 |
+| nacked, lease expired | leased −1, then ready +1 or delayed +1 (backoff) |
+| dead-lettered | leased −1, dead +1 |
+| promoted | delayed −1, ready +1 |
+| requeued | dead −1, ready +1 |
+
+So the five numbers at the top of the page are not estimates. They are the
+broker's counts as of the last event, kept exact by arithmetic. If an event
+goes missing (a gap in `seq`), the page notices, reads the state again, and
+says so.
+
+### Observed: the history
+
+A message's *story* is different. The broker does not keep a history (the
+write-ahead log is for recovery, section 10). The page builds one from the
+events it sees. A message published before the tab opened, and not touched
+since, has no story here. The page can count it, but not say when it arrived
+or who tried it.
+
+So the page says what it knows and what it does not. "Observed since 09:31"
+marks where its history starts. A queue holding messages the tab has never seen
+move says how many, and that each will appear the moment something happens to
+it. Dead letters are the exception: they come from the broker's own listing,
+which is complete, so that tab never needs the warning.
+
+### Catching up after a break
+
+When the stream ends, the page reconnects with a growing wait (2s, then up to
+15s, jittered) and shows the countdown. It does the same catch-up as at the
+start: stream first, then state, then the events after it. How the stream
+ended changes what it says:
+
+- **Fell behind** (`: dropped`): reconnect at once, and say that some events were
+  skipped. The counts are exact again a moment later; the history has a hole.
+- **The broker restarted:** `/healthz` reports when the process started, so the
+  page can tell a restart from a network blip. A durable broker comes back with
+  its queues. An in-memory one comes back empty, and the page clears what it
+  showed instead of pretending.
+
+### Watching thousands a second
+
+At 2,000 events a second, the counts change on every frame. Nobody can read a
+number that changes 60 times a second, so text updates at most ten times a
+second. The flow view still moves every frame. Above about 40 tokens a second
+on one edge, it stops drawing one dot per message and draws a stream with a
+rate on it, and it says when it is showing a sample. The page never falls
+behind the broker by trying to draw everything.
+
+### Breaking things on purpose
+
+The **Simulate** button runs producers and consumers inside the page, on a
+queue of their own called `sandbox`. They use the same API your code would, so
+nothing about them is fake. When you crash one, it really stops and abandons
+its lease. Five seconds later you see the broker's real recovery: the lease
+expires and the message goes to another consumer. When you slow one down, it
+really extends its lease to keep the message. Raise the failure rate, and
+messages really back off, retry, and finally land in dead letters, where you
+can requeue them.
+
+Closing the tab stops the simulation, and its consumers give back what they
+held: the page sends a nack for each one as it closes, so nothing waits for a
+lease to run out. If you come back to a `sandbox` full of messages, the page
+tells you they are left over from a simulation, not stuck.

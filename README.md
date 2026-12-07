@@ -2,7 +2,9 @@
 
 A lightweight, local-first message broker for background jobs, written in Go.
 One binary, zero config, at-least-once delivery, and every state change
-observable.
+observable, live, in a UI the binary serves itself.
+
+![The RelayMQ UI: totals, the live flow from publishers through a queue to its consumers, and the simulation panel](docs/images/ui.png)
 
 > Early development. Single node by design — no clustering, no replication.
 > Durable by default: every confirmed write is fsynced to `./relaymq-data`
@@ -18,7 +20,8 @@ go build -o relaymq ./cmd/relaymq && ./relaymq
 ```
 
 It listens on `:7070` and keeps its queues in `./relaymq-data`, created on first
-run. Now, in another terminal, publish a job:
+run. Open **http://localhost:7070** to watch it: every step below shows up
+there as it happens. Now, in another terminal, publish a job:
 
 ```bash
 curl -s -X POST localhost:7070/v1/queues/emails/messages -d '{"body":{"to":"ada@example.com"}}'
@@ -77,6 +80,11 @@ For the whole flow in one script, including failure handling:
 ```bash
 ./examples/curl.sh
 ```
+
+Or skip the code: press **Simulate** in the UI. It runs producers and consumers
+in the page on a `sandbox` queue of their own, through the same API. Crash a
+consumer from the flow view and watch the broker hand its message to another
+one when the lease runs out.
 
 ## How delivery works
 
@@ -346,7 +354,7 @@ from one origin, so there is no CORS anywhere.
 | `make ui-build` | Rebuild `internal/ui/dist` from `web/`. Commit the result with the source change. |
 | `make ui-check` | Fail if the committed bundle differs from a fresh build. |
 | `make e2e` | Playwright against the real binary: it builds `./cmd/relaymq` and starts a broker per test. Run `npx playwright install chromium` once first. |
-| `make perf` | The performance budgets (fps under load, memory soak). Minutes long; not in the gate. |
+| `make perf` | The performance budgets: 60 s at ≥2,000 events/s, then a 10-minute memory soak. About 12 minutes; not in the gate. On a laptop, plug in and run it under `caffeinate -i`: a sleeping laptop looks exactly like a hung run. |
 | `make load ARGS="..."` | Drive a running broker with simulated producers and consumers. |
 
 Design tokens have one source, `web/src/tokens/tokens.ts`; `tokens.css` is
@@ -361,5 +369,7 @@ Layout:
 | `internal/broker` | One goroutine owns each queue; commands arrive over channels and are confirmed in fsync'd batches. |
 | `internal/wal` | The write-ahead log: framing, crash recovery, compaction. |
 | `internal/httpapi` | The JSON API. |
+| `internal/ui` | Serves the embedded web UI. |
+| `web/` | The UI's source: data layer, views, the flow canvas, the simulator. |
 | `docs/` | Concepts, architecture, decisions, roadmap. |
 | `journal/` | Design decisions, execution log and learnings. Read it before changing anything. |
