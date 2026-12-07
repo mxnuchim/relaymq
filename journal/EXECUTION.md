@@ -700,3 +700,10 @@ Entry format:
 - Manuchim reviews the PROPOSED decisions: INTERFACE D-010, D-012 to D-025, and the m6 entries in DECISIONS.
 - Manuchim runs a VoiceOver spot check.
 - Deferred: the reducer's per-flush map copy (about 27ms/s at 2,500 events/s) is the first place to look if the frame budget tightens.
+
+## 2026-12-07 09:59 WAT — m6.7 committed and pushed; milestone 6 closed
+**Goal:** Land m6.7 on main.
+**Steps:** Wrote the closing entries (this file 09:58, LEARNINGS ×3, INTERFACE D-025), added the root pointer lines, committed everything as `ac74c47` (m6.7, authored by mxnuchim, no attribution) and pushed it.
+**Result:** `main` matches `origin/main`. Working tree clean. Final report given to Manuchim.
+**Files:** `EXECUTION.md`, `LEARNINGS.md`, `INTERFACE.md` (root pointers, written after the 09:58 entry).
+**Next:** Manuchim reviews the PROPOSED decisions (INTERFACE D-010, D-012 to D-025; DECISIONS m6 entries) and runs a VoiceOver spot check.
