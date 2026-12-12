@@ -60,6 +60,7 @@ export interface SimApi {
   ack(name: string, id: number, consumer: string): Promise<void>;
   nack(name: string, id: number, consumer: string, init?: RequestInit): Promise<void>;
   extend(name: string, id: number, consumer: string): Promise<{ lease_deadline: string }>;
+  deleteQueue(name: string): Promise<void>;
 }
 
 export interface SimClock {
@@ -73,6 +74,8 @@ export interface SimWorkerView {
   mode: ConsumerMode;
   /** The message it is working on, if any. */
   holding?: { id: number; attempt: number };
+  /** Set while crashed: the message whose lease it abandoned. Absent if it crashed holding nothing. */
+  abandoned?: number;
   acked: number;
   failed: number;
 }
@@ -115,6 +118,8 @@ interface Worker {
   id: string;
   mode: ConsumerMode;
   held: Held | null;
+  /** The message whose lease it left behind when it crashed, if it held one. */
+  abandoned?: number;
   /** A request for this worker is in flight; it makes at most one at a time. */
   busy: boolean;
   nextPollAt: number;
@@ -262,6 +267,25 @@ export class Simulation {
     return held.length;
   }
 
+  /**
+   * Deletes the sandbox queue with everything in it, so the broker is as it
+   * was before the first simulation. Only while stopped: a running simulation
+   * would publish a new sandbox into being at once. A sandbox that is already
+   * gone counts as removed. The totals start again from zero.
+   */
+  async removeQueue(): Promise<void> {
+    if (this.status !== "idle") throw new Error("Stop the simulation before removing its queue.");
+    try {
+      await this.api.deleteQueue(this.queue);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) throw e;
+    }
+    this.totals = { published: 0, acked: 0, nacked: 0, extended: 0, abandoned: 0, lost: 0 };
+    this.abandoned = [];
+    this.error = undefined;
+    this.emit();
+  }
+
   /** Changes settings, live if running. Fewer consumers give back what the removed ones held. */
   set(settings: Partial<SimSettings>): void {
     this.settings = clampSettings(settings, this.settings);
@@ -289,9 +313,11 @@ export class Simulation {
       if (w.held) {
         this.abandoned.push({ id: w.held.id, consumer: w.id, leaseEnd: w.held.leaseEnd });
         this.totals.abandoned++;
+        w.abandoned = w.held.id;
         w.held = null;
       }
     } else if (was === "crashed") {
+      w.abandoned = undefined;
       w.nextPollAt = now;
     }
     if (w.held && mode === "slow") {
@@ -558,6 +584,7 @@ export class Simulation {
         id: w.id,
         mode: w.mode,
         holding: w.held ? { id: w.held.id, attempt: w.held.attempt } : undefined,
+        abandoned: w.mode === "crashed" ? w.abandoned : undefined,
         acked: w.acked,
         failed: w.failed,
       })),

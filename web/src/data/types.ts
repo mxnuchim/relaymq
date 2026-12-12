@@ -12,8 +12,13 @@ export const EVENT_TYPES = [
   "dead_lettered",
   "promoted",
   "requeued",
+  // Not about a message: the whole queue is gone. Numbered one past the
+  // queue's last event; a queue made later with the same name starts at 1.
+  "queue_deleted",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+/** The events that are steps in one message's life: every type but queue_deleted. */
+export type MessageEventType = Exclude<EventType, "queue_deleted">;
 
 export type Cause = "nack" | "lease_expired" | "manual";
 

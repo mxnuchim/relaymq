@@ -46,6 +46,10 @@ export const api = {
   queues: async (signal?: AbortSignal) =>
     (await call<{ queues: QueueSnapshot[] }>("GET", "/v1/queues", undefined, { signal })).data!.queues,
   queue: async (name: string, signal?: AbortSignal) => (await call<QueueSnapshot>("GET", q(name), undefined, { signal })).data!,
+  /** Deletes a queue and every message in it. 404 if it does not exist. */
+  deleteQueue: async (name: string) => {
+    await call("DELETE", q(name));
+  },
   putQueue: async (name: string, config: Partial<QueueConfig>) =>
     (await call<QueueSnapshot>("PUT", q(name), config)).data!,
   publish: async (name: string, body: unknown, opts: { delay_ms?: number; dedupe_key?: string } = {}) =>

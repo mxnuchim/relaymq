@@ -19,3 +19,6 @@ m6.7 closed and milestone 6 complete: see `journal/EXECUTION.md` (2026-12-07 09:
 
 ## 2026-12-12 08:48 WAT
 Startup banner at a terminal, and "listening" no longer printed before the bind: see `journal/EXECUTION.md` (2026-12-12 08:48).
+
+## 2026-12-12 09:06 WAT
+Queues can be deleted (`DELETE /v1/queues/{name}`, `queue_deleted` event), and the simulation panel can remove its sandbox: see `journal/EXECUTION.md` (2026-12-12 09:06 WAT).

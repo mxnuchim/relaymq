@@ -19,3 +19,6 @@ m6.7 added three learnings to `journal/LEARNINGS.md` (2026-12-07 09:58): aria-la
 
 ## 2026-12-12 08:48 WAT
 Two learnings in `journal/LEARNINGS.md` (2026-12-12 08:48): announce a server only after `net.Listen`, and detect a terminal with the stdlib.
+
+## 2026-12-12 09:06 WAT
+Two learnings in `journal/LEARNINGS.md` (2026-12-12 09:06 WAT): deleting a durable directory crash-safely, and a UI check racing the state it reads.

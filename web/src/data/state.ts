@@ -2,7 +2,7 @@
 // honest about the difference between "the broker said so" (snapshot counts)
 // and "this tab saw it happen" (message tracks, consumers).
 
-import type { Cause, EventType, QueueConfig, Stats, WireEvent } from "./types";
+import type { Cause, MessageEventType, QueueConfig, Stats, WireEvent } from "./types";
 import type { EndReason } from "./sse";
 
 export type MsgState = "ready" | "leased" | "acked" | "delayed" | "dead";
@@ -11,7 +11,7 @@ export const MSG_STATES: readonly MsgState[] = ["ready", "leased", "delayed", "a
 /** One observed step in a message's life. Times are epoch milliseconds. */
 export interface Step {
   seq: number;
-  type: EventType;
+  type: MessageEventType;
   at: number;
   consumer?: string;
   attempt: number;

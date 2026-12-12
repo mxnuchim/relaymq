@@ -156,7 +156,25 @@ describe("crashing a consumer", () => {
     expect(broker.callsOf("receive", "sim-1")).toHaveLength(asked);
     expect(broker.calls.filter((c) => c.id === held && (c.op === "ack" || c.op === "nack"))).toHaveLength(0);
     expect(sim.getView().totals.abandoned).toBe(1);
-    expect(sim.getView().workers[0]).toMatchObject({ mode: "crashed", holding: undefined });
+    expect(sim.getView().workers[0]).toMatchObject({ mode: "crashed", holding: undefined, abandoned: held });
+  });
+
+  it("says it abandoned nothing when it crashed while waiting for work, and forgets the lease once restarted", async () => {
+    const broker = new FakeBroker();
+    const sim = await started(broker, quiet); // nothing to receive
+    await advance(400);
+    sim.setMode("sim-1", "crashed");
+    expect(sim.getView().workers[0], "crashed idle").toMatchObject({ mode: "crashed", abandoned: undefined });
+    expect(sim.getView().totals.abandoned, "nothing counted as abandoned").toBe(0);
+
+    broker.seed(1);
+    sim.setMode("sim-1", "normal");
+    await advance(1000);
+    sim.setMode("sim-1", "crashed");
+    expect(sim.getView().workers[0]?.abandoned, "crashed holding message 1").toBe(1);
+    sim.setMode("sim-1", "normal");
+    expect(sim.getView().workers[0]?.abandoned, "a restarted consumer has abandoned nothing").toBeUndefined();
+    await settle(sim.stop());
   });
 
   it("counts the abandoned lease as held until it runs out, then lets it go", async () => {
@@ -260,5 +278,33 @@ describe("stopping", () => {
     expect(broker.callsOf("nack").every((c) => c.keepalive)).toBe(true);
     expect(broker.callsOf("nack")).toHaveLength(3);
     expect(sim.getView().status).toBe("idle");
+  });
+});
+
+describe("removing the sandbox", () => {
+  it("deletes the queue once stopped, and starts the totals again from zero", async () => {
+    const broker = new FakeBroker();
+    const sim = await started(broker, { ...quiet, rate: 20 });
+    await advance(1000);
+    await settle(sim.stop());
+    expect(sim.getView().totals.published, "it published something first").toBeGreaterThan(0);
+
+    await settle(sim.removeQueue());
+    expect(broker.config, "the sandbox queue is gone from the broker").toBeNull();
+    expect(sim.getView().totals, "the totals start again").toMatchObject({ published: 0, acked: 0, nacked: 0 });
+  });
+
+  it("refuses while running, because the running simulation would publish the queue back into being", async () => {
+    const broker = new FakeBroker();
+    const sim = await started(broker, quiet);
+    await expect(sim.removeQueue(), "removing while running").rejects.toThrow(/Stop the simulation/);
+    expect(broker.callsOf("deleteQueue"), "no delete was sent").toHaveLength(0);
+    await settle(sim.stop());
+  });
+
+  it("counts a sandbox that is already gone as removed", async () => {
+    const broker = new FakeBroker();
+    const sim = new Simulation(broker, fakeClock, seeded(7));
+    await expect(settle(sim.removeQueue()), "removing a sandbox that does not exist").resolves.toBeUndefined();
   });
 });

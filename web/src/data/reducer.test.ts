@@ -334,3 +334,60 @@ function serialise(s: AppState) {
     queues: [...s.queues.values()].map((q) => ({ ...q, messages: [...q.messages.entries()], consumers: [...q.consumers.entries()] })),
   };
 }
+
+describe("a deleted queue", () => {
+  const CONFIG = { lease_ms: 5000, max_attempts: 3, backoff_base_ms: 1000, backoff_max_ms: 8000, dedupe_window_ms: 0, retention_ms: 0 };
+  const ev = (queue: string, seq: number, type: WireEvent["type"], id = 1): WireEvent => ({
+    queue,
+    seq,
+    type,
+    message_id: type === "queue_deleted" ? 0 : id,
+    attempt: 0,
+    at: new Date(1e12 + seq * 1000).toISOString(),
+  });
+  const live: Action[] = [
+    { type: "conn/open", at: 0, includeBodies: false },
+    { type: "snapshot", at: 0, queues: [] },
+  ];
+  const events = (...es: WireEvent[]): Action[] => es.map((event) => ({ type: "event", event }));
+
+  it("disappears when its queue_deleted event arrives, leaving the other queues alone", () => {
+    const s = run([
+      ...live,
+      ...events(ev("sandbox", 1, "published"), ev("sandbox", 2, "published", 2), ev("emails", 1, "published")),
+      ...events(ev("sandbox", 3, "queue_deleted")),
+    ]);
+    expect([...s.queues.keys()], "the queues left").toEqual(["emails"]);
+  });
+
+  it("can come back under the same name, starting again from seq 1, without its events being taken for duplicates", () => {
+    const s = run([...live, ...events(ev("sandbox", 1, "published"), ev("sandbox", 2, "queue_deleted"), ev("sandbox", 1, "published", 7))]);
+    const q = s.queues.get("sandbox");
+    expect(q && { seq: q.seq, ready: q.stats.ready, ids: [...q.messages.keys()] }, "the new sandbox").toEqual({ seq: 1, ready: 1, ids: [7] });
+    expect(s.counters.duplicates, "nothing was skipped as a duplicate").toBe(0);
+  });
+
+  it("is dropped even while it is waiting for a resync", () => {
+    // seq 3 without 2: a gap, so the queue holds events until a snapshot.
+    const s = run([...live, ...events(ev("sandbox", 1, "published"), ev("sandbox", 3, "published", 3), ev("sandbox", 4, "queue_deleted"))]);
+    expect(s.queues.has("sandbox"), "the sandbox is gone").toBe(false);
+  });
+
+  it("deleted after the catch-up snapshot was read is gone once the buffered events are applied", () => {
+    const snap: QueueSnapshot = { name: "sandbox", config: CONFIG, stats: { ready: 2, leased: 0, delayed: 0, acked: 0, dead: 0 }, seq: 2 };
+    const s = run([
+      { type: "conn/open", at: 0, includeBodies: false },
+      // Streamed while the snapshot was being read: one event it includes,
+      // then the delete, then the first event of a new sandbox.
+      ...events(ev("sandbox", 2, "published", 2), ev("sandbox", 3, "queue_deleted"), ev("sandbox", 1, "published", 9)),
+      { type: "snapshot", at: 1, queues: [snap] },
+    ]);
+    const q = s.queues.get("sandbox");
+    expect(q && { seq: q.seq, ready: q.stats.ready, ids: [...q.messages.keys()] }, "only the new sandbox, from its first event").toEqual({ seq: 1, ready: 1, ids: [9] });
+  });
+
+  it("that this tab never knew is simply ignored", () => {
+    const s = run([...live, ...events(ev("ghost", 5, "queue_deleted"))]);
+    expect(s.queues.size, "no queue was invented").toBe(0);
+  });
+});

@@ -7,7 +7,7 @@ import type { Delivery, QueueConfig, QueueSnapshot } from "../data/types";
 import type { SimApi } from "./engine";
 
 export interface Call {
-  op: "queues" | "putQueue" | "publish" | "receive" | "ack" | "nack" | "extend";
+  op: "queues" | "putQueue" | "publish" | "receive" | "ack" | "nack" | "extend" | "deleteQueue";
   id?: number;
   consumer?: string;
   keepalive?: boolean;
@@ -104,6 +104,14 @@ export class FakeBroker implements SimApi {
     this.answer({ op: "putQueue" }, () => {
       this.config = { ...DEFAULT_CONFIG, ...this.config, ...cfg };
       return this.snap();
+    });
+
+  deleteQueue = (_name: string) =>
+    this.answer({ op: "deleteQueue" }, () => {
+      if (!this.config) throw new ApiError(404, "queue_not_found", "no such queue");
+      this.config = null;
+      this.ready = [];
+      this.leases.clear();
     });
 
   publish = (_name: string, _body: unknown) =>

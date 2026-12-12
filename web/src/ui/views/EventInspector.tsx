@@ -18,6 +18,7 @@ const typeColor: Record<EventType, string> = {
   promoted: "var(--state-ready)",
   dead_lettered: "var(--state-dead)",
   requeued: "var(--state-ready)",
+  queue_deleted: "var(--text-muted)",
 };
 
 export default function EventInspector({ onClose }: { onClose: () => void }) {

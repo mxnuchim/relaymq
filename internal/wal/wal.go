@@ -714,6 +714,11 @@ func ensureDir(dir string) (bool, error) {
 	return true, nil
 }
 
+// SyncDir is syncDir for callers outside this package: the broker renames a
+// queue's directory when it deletes the queue, and that rename must be
+// durable before the delete is confirmed.
+func SyncDir(dir string) error { return syncDir(dir) }
+
 // syncDir fsyncs a directory. Creating, renaming or deleting a file changes
 // the directory, not the file, and that change is not durable until the
 // directory itself is synced. Skipping this is how a file that was fsynced

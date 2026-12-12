@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/mxnuchim/relaymq/internal/queue"
@@ -103,6 +104,16 @@ type actor struct {
 	// closed is closed when the actor goroutine has stopped. Operations select
 	// on it so that a caller never blocks forever on a dead actor.
 	closed chan struct{}
+
+	// cancel stops this actor alone. The broker's context stops every actor
+	// at shutdown; this one is for deleting a single queue.
+	cancel context.CancelFunc
+
+	// deleted is set before cancel when the queue is being deleted. It
+	// changes two things: the goroutine closes its log without compacting
+	// (the files are about to go), and callers that find the actor closed
+	// are told the queue was not found, not that the broker is shutting down.
+	deleted atomic.Bool
 
 	// readyMu guards only the ready channel pointer below — never queue state,
 	// which belongs to the goroutine alone.
@@ -212,8 +223,10 @@ func newActor(ctx context.Context, name string, setup actorSetup, build func(que
 		setup.logger = slog.New(slog.DiscardHandler)
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
 	a := &actor{
-		name: name,
+		name:   name,
+		cancel: cancel,
 		// A small buffer lets short bursts of callers hand off without
 		// blocking. It is not a work queue: back-pressure is intended once it
 		// fills, because the actor is the only thing that can do the work.
@@ -233,6 +246,7 @@ func newActor(ctx context.Context, name string, setup actorSetup, build func(que
 	// covers the publish that woke it.
 	b, err := build(readinessSink{inner: stampSink{a}, signal: a.signalReady})
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	a.persisted, a.seq = b.persisted, b.seq
@@ -370,7 +384,7 @@ func (a *actor) stop(q *queue.Queue) {
 	if a.log == nil {
 		return
 	}
-	if a.broken == nil {
+	if a.broken == nil && !a.deleted.Load() {
 		if err := a.log.Compact(a.persisted, q.Snapshot(), a.seq); err != nil {
 			a.logger.Error("compaction on shutdown failed; the log is intact and will be replayed", "queue", a.name, "err", err)
 		}
@@ -416,14 +430,14 @@ func (a *actor) do(ctx context.Context, fn func(*queue.Queue)) error {
 	// would sometimes accept work.
 	select {
 	case <-a.closed:
-		return ErrShutdown
+		return a.closedErr()
 	default:
 	}
 
 	select {
 	case a.commands <- cmd:
 	case <-a.closed:
-		return ErrShutdown
+		return a.closedErr()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -435,8 +449,18 @@ func (a *actor) do(ctx context.Context, fn func(*queue.Queue)) error {
 	case <-cmd.done:
 		return cmd.err
 	case <-a.closed:
-		return ErrShutdown
+		return a.closedErr()
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// closedErr is what a caller is told when the actor has stopped: the queue
+// was deleted (a 404, the same as a queue that never existed), or the broker
+// is shutting down.
+func (a *actor) closedErr() error {
+	if a.deleted.Load() {
+		return fmt.Errorf("queue %q: %w", a.name, ErrQueueNotFound)
+	}
+	return ErrShutdown
 }

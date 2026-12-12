@@ -1390,3 +1390,27 @@ func findString(v any, key string) string {
 	}
 	return ""
 }
+
+func TestDeleteQueueRemovesItAndSaysNotFoundTheSecondTime(t *testing.T) {
+	srv := newTestServer(t)
+
+	if status, raw := do(t, srv, "POST", "/v1/queues/emails/messages", `{"body":{"to":"ada"}}`); status != http.StatusCreated {
+		t.Fatalf("publish status = %d (body %s)", status, raw)
+	}
+
+	status, raw := do(t, srv, "DELETE", "/v1/queues/emails", "")
+	if status != http.StatusNoContent || len(raw) != 0 {
+		t.Fatalf("DELETE = %d %q, want 204 with no body", status, raw)
+	}
+	if status, _ := do(t, srv, "GET", "/v1/queues/emails", ""); status != http.StatusNotFound {
+		t.Errorf("GET after DELETE = %d, want 404", status)
+	}
+	status, raw = do(t, srv, "DELETE", "/v1/queues/emails", "")
+	if status != http.StatusNotFound || !strings.Contains(string(raw), `"queue_not_found"`) {
+		t.Errorf("second DELETE = %d %s, want 404 queue_not_found", status, raw)
+	}
+	status, raw = do(t, srv, "GET", "/v1/queues", "")
+	if status != http.StatusOK || strings.Contains(string(raw), "emails") {
+		t.Errorf("the queue list after DELETE = %d %s, want it without emails", status, raw)
+	}
+}

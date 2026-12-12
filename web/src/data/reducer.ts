@@ -208,7 +208,22 @@ class Draft {
 
   // --- protocol ---------------------------------------------------------
 
+  /** Forgets a queue entirely, including its seq, so a new one by that name starts clean. */
+  private dropQueue(name: string): void {
+    if (!this.s.queues.has(name)) return;
+    this.queuesMut().delete(name);
+    this.ownQueue.delete(name);
+  }
+
   private onEvent(e: WireEvent): void {
+    if (e.type === "queue_deleted") {
+      // Whatever state the queue was in (even mid-resync), it is gone now.
+      // Its seq is the last one the old queue will ever have, so nothing
+      // later can be mistaken for a duplicate of it.
+      this.dropQueue(e.queue);
+      this.counters().applied++;
+      return;
+    }
     let q = this.queue(e.queue);
     if (!q) {
       // A queue first seen through its events. If this is its very first
@@ -318,6 +333,17 @@ class Draft {
     const later = events.filter((e) => e.seq > snap.seq).sort((x, y) => x.seq - y.seq);
     let skipped = events.length - later.length;
     for (const e of later) {
+      if (e.type === "queue_deleted") {
+        // Deleted after the snapshot was read. Anything after it in arrival
+        // order belongs to a new queue with the same name; the sort above put
+        // that queue's low seqs first, so replay from the buffer as it came.
+        this.dropQueue(snap.name);
+        this.counters().applied++;
+        const after = events.indexOf(e);
+        for (const next of events.slice(after + 1)) this.onEvent(next);
+        this.counters().duplicates += skipped;
+        return wasReset;
+      }
       if (q.sync === "resyncing") {
         q.pending.push(e);
         continue;
@@ -412,6 +438,8 @@ const eventTime = (e: WireEvent): number => Date.parse(e.at);
 
 /** Folds one in-order event into a queue this batch owns. */
 export function applyEvent(q: QueueView, e: WireEvent): void {
+  // A deletion removes the queue (Draft.dropQueue) and never reaches here.
+  if (e.type === "queue_deleted") return;
   const at = eventTime(e);
   const availableAt = parseTime(e.available_at);
   const leaseDeadline = parseTime(e.lease_deadline);

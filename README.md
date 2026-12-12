@@ -147,6 +147,7 @@ first publish.
 | `GET /v1/queues` | All queues with config and stats. |
 | `GET /v1/queues/{name}` | One queue's config and stats. `404` if unknown. |
 | `PUT /v1/queues/{name}` | Create or reconfigure a queue. `201` if created, `200` if it already existed. |
+| `DELETE /v1/queues/{name}` | Delete a queue and every message in it. `204`, or `404` if unknown. |
 
 Each queue in a response carries `seq`: the number of the last event its stats
 include (see [Live events](#live-events)).
@@ -167,6 +168,12 @@ value switches the feature off:
 
 `retention_ms` is how long an acked message stays queryable before it is
 forgotten. Dead letters are never pruned automatically.
+
+**`DELETE` removes everything in the queue**, including leased, delayed and
+dead messages, and it cannot be undone. A consumer holding a lease gets `404`
+when it settles, and one long-polling the queue gets `404` at once. Publishing
+to the name again creates a new, empty queue, whose events start again at
+`seq` 1.
 
 **On an existing queue, `PUT` reconfigures it, forward-only.** The new settings
 govern decisions made from then on: a message already leased keeps the deadline
@@ -262,8 +269,8 @@ receives them all:
 | Field | |
 |---|---|
 | `queue` | The queue it happened in. |
-| `seq` | 1, 2, 3… per queue, with no gaps. Survives restarts and is never reused. |
-| `type` | `published`, `received`, `acked`, `nacked`, `lease_expired`, `lease_extended`, `dead_lettered`, `promoted`, `requeued`. |
+| `seq` | 1, 2, 3… per queue, with no gaps. Survives restarts and is never reused while the queue exists. |
+| `type` | `published`, `received`, `acked`, `nacked`, `lease_expired`, `lease_extended`, `dead_lettered`, `promoted`, `requeued`; or `queue_deleted`, which ends the queue (its `message_id` is `0`). |
 | `message_id` | The message it happened to. |
 | `consumer` | The consumer involved: who received, settled or extended it, or whose lease expired. |
 | `attempt` | The delivery attempt it concerns; `0` before the first. |

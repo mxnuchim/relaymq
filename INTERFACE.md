@@ -19,3 +19,6 @@ m6.7 added D-025 (accessible names from visible text; reduced motion with no mov
 
 ## 2026-12-12 08:48 WAT
 D-026 (the startup banner at a terminal, PROPOSED) added to `journal/INTERFACE.md`. Tokens unchanged.
+
+## 2026-12-12 09:06 WAT
+D-027 (removing the sandbox after a simulation; honest crash wording, PROPOSED) added to `journal/INTERFACE.md`. Tokens unchanged; one new icon, `trash`.

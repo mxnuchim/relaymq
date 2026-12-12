@@ -75,6 +75,8 @@ export function edgeKey(e: WireEvent, lane: LaneLayout): string | null {
       return `promote:${q}`;
     case "requeued":
       return `requeue:${q}`;
+    case "queue_deleted":
+      return null; // the lane itself goes away
   }
 }
 
@@ -139,6 +141,8 @@ export function choreograph(e: WireEvent, lane: LaneLayout): Choreo | null {
       const to = { x: from.x, y: lane.node.y + lane.node.h / 2 };
       return { edge: `requeue:${q}`, specs: [dot(arriveCurve(from, to, 0, -1, 16, { x: 0, y: -8 }), color.stateReady, duration.large, easeEnter)] };
     }
+    case "queue_deleted":
+      return null; // the lane itself goes away
     case "lease_extended": {
       const slot = slotFor(lane, e.consumer);
       if (!slot) return null;

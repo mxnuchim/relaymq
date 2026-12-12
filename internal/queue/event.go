@@ -17,6 +17,14 @@ const (
 	EventPromoted                           // Delayed -> Ready, its timer elapsed
 	EventLeaseExtended                      // Leased -> Leased, deadline pushed out
 	EventRequeued                           // Dead -> Ready, an operator revived it
+
+	// EventQueueDeleted is not a message transition: it says the whole queue
+	// is gone, with every message in it. The broker emits it after deleting a
+	// queue, numbered one past the queue's last event, so a viewer that
+	// orders by seq sees it last. It is never written to a log (the log is
+	// what was deleted) and the state machine never emits it. A queue created
+	// later under the same name starts again from seq 1.
+	EventQueueDeleted
 )
 
 // String makes EventType printable, so a failed event-order assertion reads
@@ -41,6 +49,8 @@ func (t EventType) String() string {
 		return "lease_extended"
 	case EventRequeued:
 		return "requeued"
+	case EventQueueDeleted:
+		return "queue_deleted"
 	default:
 		return "invalid"
 	}

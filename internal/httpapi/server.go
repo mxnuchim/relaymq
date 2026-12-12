@@ -69,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/queues", s.handleListQueues)
 	mux.HandleFunc("PUT /v1/queues/{name}", s.handlePutQueue)
 	mux.HandleFunc("GET /v1/queues/{name}", s.handleGetQueue)
+	mux.HandleFunc("DELETE /v1/queues/{name}", s.handleDeleteQueue)
 	mux.HandleFunc("POST /v1/queues/{name}/messages", s.handlePublish)
 	mux.HandleFunc("POST /v1/queues/{name}/receive", s.handleReceive)
 	mux.HandleFunc("POST /v1/queues/{name}/messages/{id}/ack", s.handleAck)
@@ -274,6 +275,18 @@ func (s *Server) handleGetQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, toQueueBody(snap))
+}
+
+// handleDeleteQueue removes a queue with every message in it. 204 on success,
+// 404 if there was no such queue. It is not idempotent in its status code on
+// purpose: a second DELETE says 404, so a caller can tell "I deleted it" from
+// "it was already gone", while the state afterwards is the same either way.
+func (s *Server) handleDeleteQueue(w http.ResponseWriter, r *http.Request) {
+	if err := s.broker.DeleteQueue(r.PathValue("name")); err != nil {
+		s.writeError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handlePublish(w http.ResponseWriter, r *http.Request) {

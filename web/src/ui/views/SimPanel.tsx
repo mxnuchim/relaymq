@@ -2,7 +2,7 @@
 // sandbox queue, shape it with four sliders or a scenario, and break
 // individual consumers on purpose. A docked side panel, not a dialog, so the
 // flow stays in view while you change things.
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { m } from "motion/react";
 import { formatClock, formatDuration } from "../../data/explain";
 import { LIMITS, SIM_QUEUE, type SimSettings, type SimView, type SimWorkerView } from "../../sim/engine";
@@ -42,6 +42,32 @@ const same = (a: SimSettings, b: SimSettings) => a.rate === b.rate && a.consumer
 export function startSimulation(settings?: Partial<SimSettings>): void {
   setSimPanel(true);
   void simulation.start(settings);
+}
+
+/**
+ * Deletes the sandbox queue, so the broker is as it was before the first
+ * simulation, then closes the panel. The queue_deleted event takes the queue
+ * off every screen, and an empty broker shows its "No queues yet" state again.
+ */
+export async function removeSandbox(): Promise<boolean> {
+  try {
+    await simulation.removeQueue();
+  } catch (e) {
+    toast({ tone: "error", icon: "trash", title: `Could not remove ${SIM_QUEUE}`, body: (e as Error).message }, 10_000);
+    return false;
+  }
+  dismissPrevious();
+  setSimPanel(false);
+  toast({ tone: "success", icon: "trash", title: `Removed the ${SIM_QUEUE} queue`, body: "It and every message in it are gone." });
+  return true;
+}
+
+/** How many messages the sandbox holds in all, or -1 when there is no sandbox queue. */
+function useSandboxSize(): number {
+  return useStore((st) => {
+    const q = st.queues.get(SIM_QUEUE);
+    return q ? q.stats.ready + q.stats.delayed + q.stats.leased + q.stats.dead : -1;
+  }, []);
 }
 
 export function SimPanel() {
@@ -176,6 +202,35 @@ function RunBar({ v, prev }: { v: SimView; prev: Previous }) {
           {v.error}
         </p>
       )}
+      {v.status === "idle" && !elsewhere && <RemoveSandbox />}
+    </div>
+  );
+}
+
+/** Offered once a simulation has stopped and its queue is still on the broker. */
+function RemoveSandbox() {
+  const size = useSandboxSize();
+  const [busy, setBusy] = useState(false);
+  if (size < 0) return null;
+  const holds = size === 0 ? "It is empty." : `It holds ${size.toLocaleString("en-US")} ${size === 1 ? "message" : "messages"}.`;
+  return (
+    <div className={s.cleanup}>
+      <p className={s.note}>
+        The <span className="mono">{SIM_QUEUE}</span> queue stays on the broker after a run. {holds} Remove it to leave the broker as it was.
+      </p>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void removeSandbox().then((ok) => {
+            if (!ok) setBusy(false);
+          });
+        }}
+      >
+        <Icon name="trash" size={12} /> Remove {SIM_QUEUE} queue
+      </Button>
     </div>
   );
 }
@@ -235,7 +290,8 @@ function Controls({ v }: { v: SimView }) {
 }
 
 function describeWorker(w: SimWorkerView): string {
-  if (w.mode === "crashed") return "Crashed, and abandoned its lease";
+  if (w.mode === "crashed")
+    return w.abandoned === undefined ? "Crashed while waiting for work, so it held nothing" : `Crashed, and abandoned its lease on #${w.abandoned}`;
   if (!w.holding) return "Waiting for work";
   const on = `#${w.holding.id}${w.holding.attempt > 1 ? `, attempt ${w.holding.attempt}` : ""}`;
   return w.mode === "slow" ? `Slow on ${on}, extending the lease` : `Working on ${on}`;
@@ -375,6 +431,9 @@ export function Leftover({ record, compact }: { record: { closedAt?: number; bea
           )}
           <Button size="sm" variant="ghost" onClick={() => startSimulation()}>
             <Icon name="play" size={12} /> Resume simulation
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => void removeSandbox()}>
+            <Icon name="trash" size={12} /> Remove it
           </Button>
           <Button size="sm" variant="ghost" onClick={dismissPrevious}>
             Dismiss

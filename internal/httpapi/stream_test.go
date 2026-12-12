@@ -395,3 +395,27 @@ func TestQueueResponsesReportTheirSeq(t *testing.T) {
 		t.Errorf("queue listing = %+v, want jobs at seq 2", list.Queues)
 	}
 }
+
+func TestTheStreamSaysWhenAQueueIsDeleted(t *testing.T) {
+	srv := newStreamServer(t, broker.Options{}, 0)
+	s := openStream(t, srv.Server, "/v1/events")
+
+	if _, err := srv.broker.Publish(context.Background(), "jobs", []byte(`1`)); err != nil {
+		t.Fatal(err)
+	}
+	s.nextEvent(t) // published, seq 1
+
+	if err := srv.broker.DeleteQueue("jobs"); err != nil {
+		t.Fatal(err)
+	}
+	var e wireEvent
+	if err := json.Unmarshal([]byte(s.nextEvent(t)), &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.Type != "queue_deleted" || e.Queue != "jobs" || e.Seq != 2 {
+		t.Errorf("got %s on %q at seq %d, want queue_deleted on jobs at seq 2", e.Type, e.Queue, e.Seq)
+	}
+	if e.Cause != "" || e.AvailableAt != nil || e.LeaseDeadline != nil {
+		t.Errorf("queue_deleted carries message fields: %+v", e)
+	}
+}

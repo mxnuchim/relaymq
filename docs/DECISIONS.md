@@ -717,6 +717,34 @@ never to build or run RelayMQ, because the built bundle is committed.
 
 ---
 
+### Queues can be deleted: `DELETE /v1/queues/{name}` · *PROPOSED*
+Added 2026-12-12. Manuchim started a simulation from an empty broker and could
+not get back to "No queues yet". The `sandbox` queue had been saved to the data
+dir, and nothing could remove it, not even a restart.
+**What it does:** removes the queue and every message in it, then emits a
+`queue_deleted` event numbered one past the queue's last event. A consumer
+holding a lease gets `404` when it settles, and one long-polling the queue gets
+`404` at once. A publish that races the delete is retried into a fresh queue,
+because a publish never says "not found". A later queue with the same name
+starts again at `seq` 1. `seq` is therefore unique per queue *lifetime*, and
+`queue_deleted` marks where a lifetime ends.
+**Durability:** the queue's directory is renamed to `<hex>.deleted` and the
+rename is fsynced before the delete is confirmed. Only then are the files
+removed. Open never loads a `.deleted` directory, and removes any it finds. A
+crash at any point leaves the queue either whole or gone. A half-removed log
+would read as corrupt and stop the next start.
+**Why not hide the sandbox in the UI instead:** that would show a broker
+different from the real one (pillar 3). Deleting a queue is also a basic
+operation that every broker offers. It adds one route, and the rest of the API
+is unchanged.
+**Cost:** the delete holds the broker's queue-map lock while the queue's
+goroutine stops, which the broker otherwise avoids. The wait is bounded: the
+batch in progress, then closing the log with no compaction. Deleting a queue is
+as rare as creating one, which also does disk work under that lock. The UI
+offers deletion only for `sandbox`, after a simulation has stopped. Deleting
+real queues from the UI would need a confirmation step, and is left for when
+someone asks for it.
+
 ## Proposed, not yet built
 
 ### The SDK surface · *PROPOSED*

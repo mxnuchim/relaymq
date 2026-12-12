@@ -86,21 +86,34 @@ test("start from nothing, crash and slow consumers on the flow, stop cleanly", a
   await expect(chip1).toContainText("SIM");
   await until(async () => (await sandbox(broker)).stats.acked > 0, 10_000, "the first ack");
 
-  // Crash sim-1 from the flow, with the keyboard only.
-  const expired = waitForEvent(broker, (e) => e.type === "lease_expired" && e.consumer === "sim-1", 12_000);
-  await until(async () => /Working on #\d+/.test((await panel.getByRole("listitem").filter({ hasText: "sim-1" }).textContent()) ?? ""), 5000, "sim-1 to be mid-job");
-  await chip1.focus();
-  await page.keyboard.press("Enter");
+  // Crash sim-1 from the flow, with the keyboard only. It must crash while
+  // holding a message, so the broker has a lease to take back. The panel
+  // shows "Working on" up to half a second late, so sim-1 can finish its job
+  // between that check and the crash; the panel then says it held nothing,
+  // and the test restarts it and tries again.
+  const expired = waitForEvent(broker, (e) => e.type === "lease_expired" && e.consumer === "sim-1", 40_000);
+  const row1 = panel.getByRole("listitem").filter({ hasText: "sim-1" });
   const menu = page.getByRole("menu", { name: "Do something to sim-1" });
-  await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: /Crash it/ })).toBeFocused();
-  await page.waitForTimeout(250); // let the menu finish fading in
-  await page.screenshot({ path: "test-results/shots/sim-menu-1440.png" });
-  await page.keyboard.press("Enter");
-  await expect(menu).toBeHidden();
-  await expect(chip1, "focus goes back to the chip").toBeFocused();
-  await expect(chip1).toContainText("crashed");
-  await expect(panel.getByRole("listitem").filter({ hasText: "sim-1" })).toContainText("Crashed");
+  for (let attempt = 1; ; attempt++) {
+    await until(async () => /Working on #\d+/.test((await row1.textContent()) ?? ""), 5000, "sim-1 to be mid-job");
+    await chip1.focus();
+    await page.keyboard.press("Enter");
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: /Crash it/ })).toBeFocused();
+    if (attempt === 1) {
+      await page.waitForTimeout(250); // let the menu finish fading in
+      await page.screenshot({ path: "test-results/shots/sim-menu-1440.png" });
+    }
+    await page.keyboard.press("Enter");
+    await expect(menu).toBeHidden();
+    await expect(chip1, "focus goes back to the chip").toBeFocused();
+    await expect(chip1).toContainText("crashed");
+    await expect(row1).toContainText("Crashed");
+    if (/abandoned its lease on #\d+/.test((await row1.textContent()) ?? "")) break;
+    expect(attempt, "sim-1 crashed holding a message within 4 tries").toBeLessThan(4);
+    await expect(row1, "a consumer that crashed idle says it held nothing").toContainText("held nothing");
+    await panel.getByRole("button", { name: "Restart sim-1" }).click();
+  }
   const lost = await expired;
   expect(lost.consumer, "the broker took back the lease sim-1 abandoned").toBe("sim-1");
 
@@ -181,4 +194,25 @@ test("closing a tab mid-run gives back its leases, and the next visit explains t
   }, 30_000, "the sandbox to drain");
   await drainPanel.getByRole("button", { name: "Stop" }).click();
   await expect(drainPanel).toContainText("Not running");
+});
+
+test("after a simulation, removing the sandbox takes the broker back to no queues", async ({ page, broker }) => {
+  await page.goto(broker.url);
+  await expect(page.getByRole("heading", { name: "No queues yet" }), "an empty broker shows its empty state").toBeVisible();
+
+  await page.getByRole("button", { name: "Start a simulation" }).click();
+  const panel = page.getByTestId("sim-panel");
+  await until(async () => ((await sandbox(broker))?.stats.acked ?? 0) > 0, 15_000, "the simulation to ack something");
+  await panel.getByRole("button", { name: "Stop" }).click();
+
+  const remove = panel.getByRole("button", { name: "Remove sandbox queue" });
+  await expect(remove, "once stopped, the panel offers to remove the sandbox").toBeVisible();
+  await page.screenshot({ path: "test-results/shots/sim-remove-1440.png" });
+  await remove.click();
+
+  await expect(panel, "removing closes the panel").toBeHidden();
+  await expect(page.getByRole("heading", { name: "No queues yet" }), "the overview is back to its empty state").toBeVisible();
+  await expect(page.getByText("Removed the sandbox queue"), "a toast confirms it").toBeVisible();
+  const list = await broker.api<{ queues: { name: string }[] }>("GET", "/v1/queues");
+  expect(list.data?.queues, "the broker holds no queues").toEqual([]);
 });

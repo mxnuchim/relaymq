@@ -29,6 +29,7 @@ const paths = {
   info: <><circle cx="8" cy="8" r="5.75" /><path d="M8 7.25V11" /><path d="M8 5h.01" /></>,
   arrowUpRight: <><path d="M5 11 11 5" /><path d="M6 5h5v5" /></>,
   minus: <path d="M4 8h8" />,
+  trash: <><path d="M3 4.5h10" /><path d="M6.25 4.5V3h3.5v1.5" /><path d="M4.5 4.5l.6 8.1a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.1" /></>,
   plus: <><path d="M8 4v8" /><path d="M4 8h8" /></>,
   turtle: <><path d="M3 10.5c0-3 2.2-5 5-5s5 2 5 5H3Z" /><path d="M5 10.5v2M11 10.5v2M13 9l1.5-.5" /></>,
   zap: <path d="M8.5 2 4 9h3.5L7 14l5-7H8.5L8.5 2Z" />,

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -209,6 +210,16 @@ func Open(ctx context.Context, opts Options) (*Broker, error) {
 
 	for _, e := range entries {
 		if !e.IsDir() {
+			continue
+		}
+		if strings.HasSuffix(e.Name(), deletedSuffix) {
+			// A queue whose delete was confirmed, or was under way when the
+			// last run stopped, before its files were all removed. Finish
+			// the job. A failure only leaves files behind; it cannot bring
+			// the queue back, because Open never loads these.
+			if err := os.RemoveAll(filepath.Join(root, e.Name())); err != nil {
+				b.opts.Logger.Warn("could not remove a deleted queue's files", "dir", filepath.Join(root, e.Name()), "err", err)
+			}
 			continue
 		}
 		raw, err := hex.DecodeString(e.Name())
@@ -471,6 +482,92 @@ func (b *Broker) CreateQueue(name string, cfg QueueConfig) (QueueConfig, bool, e
 	return a.config, true, nil
 }
 
+// deletedSuffix marks a queue directory whose queue has been deleted. It is
+// not valid hex, so Open would skip it anyway; Open also removes it.
+const deletedSuffix = ".deleted"
+
+// DeleteQueue removes a queue and every message in it: ready, leased,
+// delayed and dead. Consumers holding a lease learn of it when they settle
+// (404), and consumers long-polling the queue are answered at once (404).
+// It returns ErrQueueNotFound if there is no such queue.
+//
+// Live viewers get a queue_deleted event, numbered one past the queue's last
+// event. A later publish or PUT creates a new, empty queue with that name,
+// whose events start again at seq 1.
+//
+// For a durable broker, the delete is durable before it returns: the queue's
+// directory is renamed to a tombstone with a suffix that Open never loads,
+// and the rename is fsynced. Only then are the files removed. A crash at any
+// point therefore leaves the queue either whole or gone, never half there,
+// which matters because a half-removed log would read as corrupt and stop the
+// next start.
+//
+// PROPOSED (DECISIONS, 2026-12-12): added so a queue can be removed at all,
+// which the UI's sandbox needs and every broker offers.
+func (b *Broker) DeleteQueue(name string) error {
+	if err := validName(name); err != nil {
+		return fmt.Errorf("delete queue: %w", err)
+	}
+
+	// The whole delete happens under b.mu, which is what keeps a concurrent
+	// publish from recreating the queue in the directory being removed. It
+	// waits on the actor while holding the lock, which the broker otherwise
+	// avoids; the wait is short and bounded (the batch in progress, then
+	// closing the log, with no compaction), and deleting a queue is as rare
+	// as creating one, which also does disk work under this lock.
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if err := b.ctx.Err(); err != nil {
+		return ErrShutdown
+	}
+	a, ok := b.queues[name]
+	if !ok {
+		return fmt.Errorf("queue %q: %w", name, ErrQueueNotFound)
+	}
+
+	a.deleted.Store(true)
+	a.cancel()
+	<-a.closed
+	delete(b.queues, name)
+
+	if b.durable() {
+		dir := b.queueDir(name)
+		tomb := dir + deletedSuffix
+		// A tombstone left by an earlier delete of the same name, whose
+		// files could not all be removed, must not block this rename.
+		_ = os.RemoveAll(tomb)
+		if err := os.Rename(dir, tomb); err != nil {
+			// The queue's goroutine has stopped, so it is gone for this run,
+			// but its log is intact and the next start will load it again.
+			return fmt.Errorf("%w: delete queue %q: %v", ErrStorage, name, err)
+		}
+		if err := wal.SyncDir(b.queuesDir()); err != nil {
+			return fmt.Errorf("%w: delete queue %q: %v", ErrStorage, name, err)
+		}
+		if err := os.RemoveAll(tomb); err != nil {
+			// Confirmed anyway: the rename is durable, and Open finishes the
+			// removal.
+			b.opts.Logger.Warn("could not remove a deleted queue's files; the next start will", "queue", name, "dir", tomb, "err", err)
+		}
+	}
+
+	// a.seq is safe to read: the goroutine that wrote it has exited, and its
+	// exit happens before <-a.closed returned above.
+	e := queue.Event{Queue: name, Seq: a.seq + 1, Type: queue.EventQueueDeleted, At: b.now()}
+	b.opts.Events.Emit(e)
+	b.hub.Emit(e)
+	return nil
+}
+
+// now reads the broker's clock, which tests may replace.
+func (b *Broker) now() time.Time {
+	if b.opts.Clock != nil {
+		return b.opts.Clock.Now()
+	}
+	return time.Now()
+}
+
 // resolve fills a caller's config in from the broker defaults and then the
 // package defaults, so every layer gets a say and the last word is a sensible
 // value rather than a zero.
@@ -588,18 +685,35 @@ func (b *Broker) queueFor(name string, create bool) (*actor, error) {
 // Auto-creation is Pillar 1: a producer should not have to declare a queue
 // before using it.
 func (b *Broker) Publish(ctx context.Context, name string, body []byte) (queue.MessageID, error) {
-	a, err := b.queueFor(name, true)
-	if err != nil {
-		return 0, err
-	}
-
 	var id queue.MessageID
-	if err := a.do(ctx, func(q *queue.Queue) {
+	if err := b.onPublishQueue(ctx, name, func(q *queue.Queue) {
 		id = q.Publish(body)
 	}); err != nil {
 		return 0, err
 	}
 	return id, nil
+}
+
+// onPublishQueue runs fn on the named queue, creating the queue if needed.
+//
+// A publish can find a queue just as it is being deleted. Its command was
+// then never run (an actor runs a command completely, or not at all), so it
+// is safe to try again, and the second try creates a fresh queue. Without
+// this, a publish racing a delete would answer "queue not found", which a
+// publish otherwise never does.
+func (b *Broker) onPublishQueue(ctx context.Context, name string, fn func(*queue.Queue)) error {
+	const tries = 3 // a queue deleted three times during one publish is not worth chasing
+	var err error
+	for range tries {
+		var a *actor
+		if a, err = b.queueFor(name, true); err != nil {
+			return err
+		}
+		if err = a.do(ctx, fn); err == nil || !a.deleted.Load() || !errors.Is(err, ErrQueueNotFound) {
+			return err
+		}
+	}
+	return err
 }
 
 // Receive leases the oldest ready message, if there is one. It does not wait;
@@ -666,7 +780,9 @@ func (b *Broker) ReceiveWait(ctx context.Context, name, consumerID string, wait 
 		case <-deadline.C:
 			return queue.Delivery{}, false, nil
 		case <-a.closed:
-			return queue.Delivery{}, false, ErrShutdown
+			// The broker is shutting down, or this queue was deleted while
+			// the consumer was parked on it.
+			return queue.Delivery{}, false, a.closedErr()
 		case <-ctx.Done():
 			return queue.Delivery{}, false, ctx.Err()
 		}
@@ -677,16 +793,11 @@ func (b *Broker) ReceiveWait(ctx context.Context, name, consumerID string, wait 
 // the publish was deduplicated, in which case the returned ID is the message
 // the key already refers to and nothing was enqueued.
 func (b *Broker) PublishWith(ctx context.Context, name string, body []byte, opts queue.PublishOptions) (queue.MessageID, bool, error) {
-	a, err := b.queueFor(name, true)
-	if err != nil {
-		return 0, false, err
-	}
-
 	var (
 		id      queue.MessageID
 		deduped bool
 	)
-	if err := a.do(ctx, func(q *queue.Queue) {
+	if err := b.onPublishQueue(ctx, name, func(q *queue.Queue) {
 		id, deduped = q.PublishWith(body, opts)
 	}); err != nil {
 		return 0, false, err

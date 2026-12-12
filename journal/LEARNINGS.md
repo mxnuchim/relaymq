@@ -407,3 +407,14 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** The banner must appear only for a person, not in log files, and Go is stdlib-only here (no `golang.org/x/term`).
 **Learning:** `os.File.Stat()` on a TTY reports `os.ModeCharDevice`. A regular file and a pipe do not. It cannot tell a serial port from a terminal, but a wrong answer only changes how the output looks. To test a TTY by hand on macOS, `script -q out.txt ./relaymq` runs the program under a pseudo-terminal and records its output, escape codes included.
 **Rule going forward:** Choose human or machine output with `isTerminal(stderr)` (in `cmd/relaymq/banner.go`). Respect `NO_COLOR` and `TERM=dumb`. Verify a TTY's output with `script` and `cat -v`.
+
+## 2026-12-12 09:06 WAT — [go] Deleting a durable queue: rename to a tombstone, fsync, then remove
+**Context:** Adding `DELETE /v1/queues/{name}`. A queue is a directory holding its log.
+**Learning:** `os.RemoveAll` deletes file by file. A crash midway leaves part of the log, and the next Open would read it as corrupt and refuse to start: a failed delete would take the whole broker down. Renaming the directory is atomic. Renaming it to `<hex>.deleted`, which is not valid hex and so never loaded, and fsyncing the parent directory makes the delete durable in one step. The files can then be removed at leisure, and Open removes any leftovers.
+**Also:** a request racing a delete must not be told "the broker is shutting down". The actor now records why it stopped (`deleted`), so callers get `ErrQueueNotFound` (404). A publish, whose command never ran, retries into a fresh queue.
+**Rule going forward:** Any multi-file removal on disk goes through an atomic rename to a name startup ignores, with the parent directory fsynced, before the files are removed.
+
+## 2026-12-12 09:06 WAT — [test] "Check it is busy, then act" in a browser test races the app
+**Context:** The simulation e2e test failed once in three runs: no `lease_expired` from the crashed sim-1.
+**Learning:** The test waited for the panel to say "Working on #N", then crashed sim-1. The panel updates up to 500ms late, and pressing through the menu takes a few hundred ms more, so a job of 1.5–2.5s could finish in between. sim-1 then crashed holding nothing, so there was no lease to expire. The panel hid this, because it always said "abandoned its lease".
+**Rule going forward:** When a test needs a precondition at the moment of an action, check the action's real result afterwards and retry if needed, instead of trusting a check made before it. Make the UI say what actually happened, which also gives the test something to read.

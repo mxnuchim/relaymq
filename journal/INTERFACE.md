@@ -328,3 +328,15 @@ Manuchim started the broker and could not tell it was running: the only output w
 - **No emoji.** The `●` matches the UI's live dot and has the same width in every terminal font, while emoji widths vary.
 - **Colour is never the only signal.** Every line reads the same without colour. `NO_COLOR` (any value) or `TERM=dumb` turns colour off.
 - **Not at a terminal** (a file, a pipe, systemd, Docker), output is unchanged: one slog line per event, which is what log tools parse.
+
+### D-027 · 2026-12-12 09:06 WAT · PROPOSED · After a simulation, the sandbox can be removed; a crash says what it abandoned
+Manuchim started a simulation from an empty broker and could not get back to "No queues yet".
+
+- **Remove the sandbox.** Once a simulation has stopped and `sandbox` still exists, the panel shows one sentence under the run bar: "The sandbox queue stays on the broker after a run. It holds N messages. Remove it to leave the broker as it was." Below it is a secondary button with a new `trash` icon, "Remove sandbox queue".
+  - It is not offered while a simulation runs, because the simulation would publish the queue back at once.
+  - Removing closes the panel and toasts "Removed the sandbox queue". The `queue_deleted` event takes the queue off every screen, so an empty broker shows "No queues yet" again.
+  - There is no confirmation step: it deletes only simulated data, and the label says exactly what it does.
+- **The leftover notice** (an earlier visit's simulation) gains "Remove it" beside Drain it, Resume and Dismiss.
+- **A crashed consumer says what it abandoned.** "Crashed, and abandoned its lease on #42", or "Crashed while waiting for work, so it held nothing". It used to claim an abandoned lease either way.
+- **A queue deleted while its page is open** shows the existing missing-queue view, with a link back to the overview.
+- **Not built:** deleting other queues from the UI. That would need a confirmation step, and nobody has asked for it.

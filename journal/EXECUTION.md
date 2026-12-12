@@ -741,3 +741,45 @@ Entry format:
 **Result:** `main` matches `origin/main`.
 **Files:** none beyond the 08:48 entry. The root pointer files were written after that entry, which is why this one exists. Next time, write the root pointers before the journal entry.
 **Next:** Manuchim tries the banner (`go build -o relaymq ./cmd/relaymq && ./relaymq`) and reviews D-026.
+
+## 2026-12-12 09:06 WAT — Queues can be deleted; the sandbox can be removed after a simulation
+**Goal:** Manuchim: "I started a simulation, but now I can't leave and go back to the root screen where I saw that there were no queues." The sandbox queue lived on in the data dir, and the API had no way to remove a queue.
+**Steps:**
+1. **Broker.**
+   - `Broker.DeleteQueue`: stops just that queue's goroutine (a per-actor cancel), renames its directory to `<hex>.deleted`, fsyncs the parent, removes the files, and emits `queue_deleted` at last seq + 1.
+   - Open removes leftover tombstones.
+   - Callers racing a delete get 404, not "shutting down". Long-polls are answered at once. Publishes retry into a fresh queue.
+   - New `queue.EventQueueDeleted` and an exported `wal.SyncDir`.
+2. **API.** `DELETE /v1/queues/{name}` returns 204, or 404 if unknown.
+3. **UI data.**
+   - `queue_deleted` drops the queue and its seq, so a new queue by that name starts clean.
+   - This also works mid-resync and when the delete lands between a catch-up snapshot and its buffered events.
+   - Message steps are now typed `MessageEventType`.
+4. **Simulator.**
+   - `removeQueue()`: only while stopped; treats 404 as done; resets the totals.
+   - Workers record which lease they abandoned when they crashed.
+5. **Panel.** "Remove sandbox queue" once stopped, and "Remove it" on the leftover notice. Removing closes the panel and toasts. Crash wording is now honest (D-027).
+6. **A flaky e2e test made robust.** The crash step retries until sim-1 really held a lease. See LEARNINGS.
+7. **Docs.** README API reference (DELETE, `queue_deleted`, seq per lifetime); DECISIONS "Queues can be deleted" (PROPOSED).
+
+**Result:**
+- gofmt clean, vet silent, `go test -race`: 947 Go tests (was 936). 11 are new: 9 broker, 1 HTTP, 1 stream.
+- Vitest: 290 (was 281).
+- Playwright: 17 of 17, including the new "removing the sandbox takes the broker back to no queues". The sim spec passed 4 runs in a row.
+- Stale check passes. Initial JS is 124.8KB gzipped.
+
+**Files:**
+- Go:
+  - `internal/broker/{broker,actor}.go`, `internal/broker/delete_test.go` (new);
+  - `internal/queue/event.go`, `internal/wal/wal.go`;
+  - `internal/httpapi/server.go` and its tests.
+- Web:
+  - `web/src/data/{types,state,reducer,api}.ts`, `web/src/sim/engine.ts`, `web/src/sim/fakeBroker.testutil.ts`;
+  - `web/src/ui/views/{SimPanel.tsx,SimPanel.module.css,EventInspector.tsx}`, `web/src/ui/topology/choreo.ts`, `web/src/ui/primitives/Icon.tsx`;
+  - tests: `reducer.test.ts`, `engine.test.ts`, `e2e/sim.spec.ts`;
+  - `internal/ui/dist`.
+- Docs: `README.md`, `docs/DECISIONS.md`.
+
+**Next:**
+- Manuchim reviews D-027 and the DECISIONS entry.
+- Then the npm question he asked mid-task: shipping RelayMQ through npm (the client SDK and the broker binary).
