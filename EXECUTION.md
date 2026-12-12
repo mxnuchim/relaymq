@@ -37,3 +37,6 @@ relaymq 0.1.0 is on npm. The first npx try missed the broker (registry lag), and
 
 ## 2026-12-12 10:29 WAT
 Releases now stage from CI and go public only when Manuchim approves with 2FA (`approve.mjs`), matching the trusted publisher he set up: see `journal/EXECUTION.md` (2026-12-12 10:29 WAT).
+
+## 2026-12-12 10:39 WAT
+0.1.1 prepared (commit 26f7cbb) and rehearsed from a fresh clone; the tag waits for Manuchim: see `journal/EXECUTION.md` (2026-12-12 10:39 WAT).

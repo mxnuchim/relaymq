@@ -967,3 +967,33 @@ Entry format:
 **Next:**
 1. Manuchim sets up trusted publishing (stage only) and publishing access on the other six.
 2. Release 0.1.1 before 2026-12-14 09:24 UTC, to validate the trusted publishers.
+
+## 2026-12-12 10:39 WAT — release 0.1.1 prepared
+**Goal:** Prepare the first release through the workflow: stage from CI, then approve with 2FA. It also validates the trusted publishers before their 2026-12-14 09:24 UTC deadline. Manuchim has configured all seven: stage-only, plus publishing access.
+**Steps:**
+- `version.mjs 0.1.1`.
+- `CHANGELOG.md` (0.1.0, 0.1.1).
+- `examples/node/README.md`: the tarball names now read the version instead of hard-coding 0.1.0.
+- `make gate`.
+- Commit 26f7cbb, "release 0.1.1".
+- A rehearsal of `release.yml`'s steps in a fresh `git clone` (macOS, not the Linux runner):
+  1. the tag check;
+  2. `go-gate`;
+  3. `npm-gate`, with a fresh `npm ci`;
+  4. `npm-build` of all six;
+  5. `npm-smoke`;
+  6. `publish.mjs --stage --dry-run`.
+**Result:**
+- `make gate`: exit 0 (Vitest 290, npm 32).
+- The rehearsal passed every step:
+  - `build.json`: 0.1.1, commit 26f7cbb, dirty false;
+  - the smoke test: "relaymq 0.1.1 works as installed";
+  - the working tree stayed clean (0 entries);
+  - the dry run staged all seven, platforms first;
+  - the built `broker.js` has the new message.
+- Not run: the workflow itself, on Ubuntu, with OIDC. It starts when `v0.1.1` is pushed, which is Manuchim's call.
+**Files:** `npm/relaymq/package{,-lock}.json`, `CHANGELOG.md`, `examples/node/README.md`.
+**Next:**
+1. Manuchim pushes `v0.1.1`, and the workflow stages the release.
+2. He runs `approve.mjs 0.1.1`.
+3. Check the stage-list parsing, the trusted publisher validation, and a scratch-cache install.
