@@ -4,7 +4,8 @@
 // that what they would get works:
 //
 //   1. `npx relaymq version` runs the native broker for this machine.
-//   2. `npx relaymq` starts the broker and its UI, and stops cleanly on SIGTERM.
+//   2. `npx relaymq` starts the broker and its UI, and the broker stops on SIGTERM;
+//      so does the installed `relaymq` command run directly, with exit code 0.
 //   3. The example's TypeScript typechecks against the published types,
 //      with NodeNext, bundler and node10 (CommonJS) module resolution.
 //   4. `npm run demo` runs: startBroker, publish, consume, retries, dead letters.
@@ -13,7 +14,7 @@
 //
 // Nothing is published, and the repository is not touched: it all happens in
 // a temporary directory, removed at the end unless KEEP=1.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -80,7 +81,11 @@ try {
 } catch (e) {
   failed = true;
   console.error(`\nsmoke: ${e.message}`);
+  // On GitHub Actions, an annotation: readable on the run page without the log.
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=npm smoke test::${e.message.replace(/%/g, "%25").replace(/\r?\n/g, "%0A")}`);
 } finally {
+  // A broker that ignored SIGTERM would outlive us: stop anything still running from the app.
+  spawnSync("pkill", ["-KILL", "-f", app]);
   if (process.env.KEEP) console.log(`\nkept ${tmp}`);
   else rmSync(tmp, { recursive: true, force: true });
 }
@@ -95,8 +100,47 @@ async function serveAndStop() {
   check(health.status === "ok", "GET /healthz says ok");
   const page = await fetch(`${b.url}/`);
   check((page.headers.get("content-type") ?? "").includes("text/html"), "GET / serves the UI");
-  const code = await b.stop();
-  check(code === 0, `npx relaymq exited ${code} on SIGTERM, want 0`);
+
+  // SIGTERM to npx. npm forwards it to its child, a `sh -c` running our
+  // launcher. Whether npx itself then exits 0 or "killed by SIGTERM" is up to
+  // npm and to which shell sh is (bash, as on macOS, replaces itself with the
+  // command; dash, as on Ubuntu, may not), so either is accepted. What users
+  // rely on is that the broker stops (journal/LEARNINGS.md, 2026-12-12).
+  const tree = processTree(b.pid);
+  const npx = await b.stop();
+  check(npx.code === 0 || npx.signal === "SIGTERM", `npx relaymq ended with ${JSON.stringify(npx)} on SIGTERM, want exit 0 or SIGTERM`);
+  const gone = await stopped(b.url);
+  check(gone, `the broker stopped serving after SIGTERM to npx${gone ? "" : `. Processes before the signal:\n${tree}`}`);
+
+  // SIGTERM to the installed command itself, as a process manager would send
+  // it: that is all our code, so it must exit 0.
+  const d = await broker(0, [join(app, "node_modules/.bin/relaymq")]);
+  const direct = await d.stop();
+  check(direct.code === 0, `node_modules/.bin/relaymq ended with ${JSON.stringify(direct)} on SIGTERM, want exit 0`);
+  check(await stopped(d.url), "the broker stopped serving after SIGTERM to node_modules/.bin/relaymq");
+}
+
+/** Waits up to 10s for nothing to answer at url any more. */
+async function stopped(url) {
+  const end = Date.now() + 10_000;
+  while (Date.now() < end) {
+    const up = await fetch(`${url}/healthz`, { signal: AbortSignal.timeout(1000) }).then(() => true, () => false);
+    if (!up) return true;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return false;
+}
+
+/** pid's process and its descendants, as ps shows them, for failure messages. */
+function processTree(pid) {
+  const r = spawnSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" });
+  const rows = r.stdout.split("\n").map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean);
+  const keep = new Set([String(pid)]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [, p, pp] of rows) if (keep.has(pp) && !keep.has(p)) (keep.add(p), (grew = true));
+  }
+  return rows.filter(([, p]) => keep.has(p)).map(([, p, pp, cmd]) => `  ${p} (parent ${pp}) ${cmd}`).join("\n");
 }
 
 async function workerAndProducer() {
@@ -123,9 +167,9 @@ async function workerAndProducer() {
   }
 }
 
-/** Starts `npx relaymq` in the app on a port (default: any free one). */
-async function broker(port = 0) {
-  const p = spawn("npx", ["relaymq", "--addr", `127.0.0.1:${port}`, "--data-dir", "memory"], { cwd: app, stdio: ["ignore", "ignore", "pipe"] });
+/** Starts `npx relaymq` (or another command) in the app on a port (default: any free one). */
+async function broker(port = 0, [cmd, ...pre] = ["npx", "relaymq"]) {
+  const p = spawn(cmd, [...pre, "--addr", `127.0.0.1:${port}`, "--data-dir", "memory"], { cwd: app, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   const url = await new Promise((ok, no) => {
     const t = setTimeout(() => no(new Error(`npx relaymq did not start within 15s:\n${log}`)), 15_000);
@@ -141,10 +185,11 @@ async function broker(port = 0) {
   });
   return {
     url,
+    pid: p.pid,
     stop: () =>
       new Promise((done) => {
         p.removeAllListeners("exit");
-        p.once("exit", (code) => done(code));
+        p.once("exit", (code, signal) => done({ code, signal }));
         p.kill("SIGTERM");
       }),
   };
