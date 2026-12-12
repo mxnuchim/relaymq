@@ -1023,3 +1023,17 @@ Entry format:
 1. CI goes green on Linux.
 2. With Manuchim's OK, move `v0.1.1` to the fixed commit (nothing was published from it), which reruns the release.
 3. Then `approve.mjs 0.1.1`.
+
+## 2026-12-12 11:06 WAT — 0.1.1 staged
+**Goal:** Rerun the release with the Linux fix.
+**Steps:**
+- With Manuchim's OK, moved `v0.1.1` from 26f7cbb to 3c1509e and force-pushed the tag. Nothing had been staged or published from 26f7cbb.
+- CI run 48960691228 on 3c1509e was green on Linux, including the smoke test's check that SIGTERM to npx stops the broker.
+- Release run 48960988089 passed every step and staged all seven.
+**Result:**
+- `npm view relaymq@0.1.1` gives 404, and `latest` is still 0.1.0: nothing is public.
+- `npm stage list relaymq --json` shows one entry: `actor` "GitHub Actions", `actorType` "trusted automation", `status` "validating".
+- `approve.mjs 0.1.1 --dry-run` found a stage id for all seven. The parsing works on the real shape, now recorded in its comment.
+**Next:**
+- Manuchim runs `approve.mjs 0.1.1`.
+- Then check a scratch-cache install, and that the trusted publishers no longer show "Pending validation".

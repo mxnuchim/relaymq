@@ -43,3 +43,6 @@ Releases now stage from CI and go public only when Manuchim approves with 2FA (`
 
 ## 2026-12-12 10:59 WAT
 The v0.1.1 release run failed its Linux smoke test, which uncovered a real bug: on Linux, SIGTERM to `npx relaymq` orphaned the broker. Fixed in the launcher; see `journal/EXECUTION.md` (2026-12-12 10:59 WAT).
+
+## 2026-12-12 11:06 WAT
+0.1.1 is staged on npm by the release workflow, and not public; it waits for Manuchim's approval. See `journal/EXECUTION.md` (2026-12-12 11:06 WAT).

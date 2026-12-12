@@ -52,6 +52,9 @@ console.log(`\nrelaymq ${version} is public. Try it, from an empty folder: npx r
 // The id of name@version's staged upload. `npm stage list --json` has no
 // documented shape, so this accepts any entry that names the version, and an
 // id under any of the likely keys; anything else stops with the raw output.
+// Seen for 0.1.1 (npm 11.19.1): an array of { id (a UUID), packageName,
+// version, tag, createdAt, actor: "GitHub Actions", actorType: "trusted
+// automation", access, shasum, status: "validating" }.
 function stageId(name) {
   const r = spawnSync("npm", ["stage", "list", name, "--json"], { encoding: "utf8" });
   if (r.status !== 0) fail(`npm stage list ${name} failed:\n${r.stderr}`);
