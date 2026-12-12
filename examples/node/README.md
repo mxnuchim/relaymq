@@ -34,7 +34,8 @@ From the repository root:
 ```sh
 node npm/scripts/build.mjs --host      # builds and packs relaymq for this machine
 cd examples/node
-npm install ../../npm/dist/tarballs/relaymq-0.1.0.tgz ../../npm/dist/tarballs/relaymq-$(node -p 'process.platform+"-"+process.arch')-0.1.0.tgz
+v=$(node -p 'require("../../npm/relaymq/package.json").version')
+npm install ../../npm/dist/tarballs/relaymq-$v.tgz ../../npm/dist/tarballs/relaymq-$(node -p 'process.platform+"-"+process.arch')-$v.tgz
 ```
 
 `node npm/scripts/smoke.mjs` does all of that in a scratch directory and checks every script here works.

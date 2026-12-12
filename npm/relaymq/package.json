@@ -1,6 +1,6 @@
 {
   "name": "relaymq",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A lightweight, local-first message broker for background jobs. One install gives you the broker (npx relaymq, with a live UI) and a tiny TypeScript client.",
   "license": "MIT",
   "keywords": [
