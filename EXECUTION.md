@@ -58,3 +58,6 @@ Docker CI is green; payflow can now run entirely in Docker (Compose, guide part 
 
 ## 2026-12-12 11:57 WAT
 relaymq 0.1.2 is public (npm and the ghcr.io image). The approve script's "try it" hit ETARGET and is fixed. payflow dropped Docker and passed a full new-computer rehearsal on 0.1.2. See `journal/EXECUTION.md` (2026-12-12 11:57 WAT).
+
+## 2026-12-12 12:07 WAT
+payflow without a queue, observed: a bank outage and an API crash, measured; the simulator no longer crashes when a service is down. See `journal/EXECUTION.md` (2026-12-12 12:07 WAT).

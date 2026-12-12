@@ -1160,3 +1160,22 @@ Entry format:
 **Next:**
 - Manuchim puts payflow on the new computer: a GitHub repo he creates, or a git bundle.
 - The ghcr.io image is still private until made public; not needed now.
+
+## 2026-12-12 12:07 WAT · payflow without a queue: the failure experiments
+**Goal:** Manuchim asked for steps to observe payflow without queues, and whether I had done it. Before this I had only run the plain simulation; the failure cases had never been tried.
+**Steps:** in ~/Documents/payflow, with no RelayMQ, on the default ports:
+- one payment by hand;
+- the world stopped 0.4 s into a burst of 30 and restarted 3 s later;
+- the API killed with `kill -9` 0.6 s into a burst of 30, then restarted.
+**Result:**
+- **One payment:** 201 after 0.59 s.
+- **Plain runs of 20:** median 1000–1079 ms; 1–4 payments failed per run; 3–7 webhooks lost per run.
+- **Bank outage:** all 30 payments failed and all 30 webhooks were lost. Nothing retries them.
+- **API crash:** none of the 30 customers got an answer. The bank had made charges anyway: 22 approved in the first run, 2 in the second, depending on timing. The merchant heard about 3 and 0. After the restart the API had 0 payments, so customers were charged with no record anywhere in payflow.
+- **Bug found:** the simulator crashed with a stack trace whenever the API, bank or merchant was unreachable.
+  - Fixed: it counts customers with no answer (and why) and stops waiting with a reason. It reports the bank or merchant as "not reachable", and exits 1.
+  - Re-run: all three scenarios now print a report. `tsc` ok.
+- README "See it for yourself": five steps (the normal run, one timed payment, the three counts, the bank going down, the API crashing).
+- payflow 932b617. `~/Documents/payflow.bundle` rebuilt and verified.
+**Files:** none in this repo; payflow only.
+**Next:** Manuchim runs it on the new computer.
