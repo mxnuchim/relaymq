@@ -36,7 +36,8 @@ go test -race ./... # must pass
   message's story only from the moment the tab saw it. See section 3.
 - **Clients for other languages.** The npm package is the only SDK; anything
   else talks HTTP, which is the whole API.
-- **A Docker image.** Later, after npm.
+- **A Docker image on Docker Hub.** The image is built and published to
+  ghcr.io (2026-12-12); Docker Hub would need its own account and token.
 - **Clustering, replication, multi-node anything.** Explicit non-goals.
 
 ---

@@ -132,6 +132,46 @@ The package installs the right broker binary for the machine through
 per-platform packages (`@relaymq/darwin-arm64`, `@relaymq/linux-x64`, …),
 the way esbuild does. There is no install script and no download.
 
+## With Docker
+
+The image holds the broker binary and nothing else: no shell and no package
+manager, about 8 MB, for linux/amd64 and linux/arm64.
+
+```sh
+docker run -p 7070:7070 -v relaymq-data:/data ghcr.io/mxnuchim/relaymq
+```
+
+Then open http://localhost:7070. Queues persist in the `relaymq-data` volume.
+`docker stop` shuts the broker down gracefully, and the next container on the
+same volume picks up where it left off.
+
+In Compose, next to your app:
+
+```yaml
+services:
+  relaymq:
+    image: ghcr.io/mxnuchim/relaymq:0.1
+    ports: ["7070:7070"]
+    volumes: [relaymq-data:/data]
+  worker:
+    build: .
+    environment:
+      RELAYMQ_URL: http://relaymq:7070   # read by new RelayMQ()
+    depends_on:
+      relaymq: { condition: service_healthy }
+volumes:
+  relaymq-data:
+```
+
+- **The health check** is built in. It runs `relaymq healthcheck`, which asks the
+  broker's `/healthz`, so `service_healthy` works with no extra setup.
+- **The broker runs as user 65532.** A named volume, as above, gets the right
+  ownership automatically. For a host directory instead (`-v ./data:/data`),
+  make it writable by that user, or run with `--user "$(id -u)"`.
+- **Tags:** an exact version (`0.1.2`), the latest of a minor (`0.1`), and
+  `latest`. The image is published from each release tag; the first one comes
+  with the next release.
+
 ## How delivery works
 
 Every message is always in exactly one state:
@@ -362,6 +402,11 @@ Times in responses (`lease_deadline`, `dead_since`) are always UTC.
 | `--addr` | `RELAYMQ_ADDR` | `:7070` | Listen address. |
 | `--data-dir` | `RELAYMQ_DATA_DIR` | `relaymq-data` | Where queues are persisted. `memory` keeps everything in RAM and loses it on exit. |
 
+`relaymq healthcheck` asks a running broker's `/healthz`, at `--addr` or
+`RELAYMQ_ADDR` (loopback when no host is given), and exits `0` if it answered
+ok and `1` if not. It exists for health checks in containers, where there is
+no `curl`.
+
 The flag beats the environment, which beats the default.
 
 At a terminal the broker prints the banner above, in colour unless `NO_COLOR`
@@ -385,6 +430,7 @@ and leaves the files untouched. Only one broker can use a data dir at a time.
 make gate      # the Go, UI and npm gates; must pass before every commit
 make go-gate   # gofmt, go vet, go test -race
 make npm-gate  # the npm package: typecheck, and its tests against the real binary
+make docker-smoke  # build the image and run it as a user would (needs Docker)
 ```
 
 ### Developing the npm package

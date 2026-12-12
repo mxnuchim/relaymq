@@ -8,7 +8,12 @@
 # Staged packages are uploaded but not public. Manuchim makes them public with
 # his 2FA: node npm/scripts/approve.mjs <version>.
 #
-# Uploading uses npm's trusted publishing: npm checks this workflow's OIDC
+# A second job, after the first succeeds, builds the Docker image for
+# linux/amd64 and linux/arm64, runs the image smoke test, and pushes it to
+# ghcr.io/mxnuchim/relaymq as <version>, <major.minor> and latest. The push
+# goes out on the tag alone: there is no staging step for images.
+#
+# Uploading to npm uses npm's trusted publishing: npm checks this workflow's OIDC
 # token against the trusted publisher set on each package at npmjs.com, so no
 # npm token is stored anywhere, and provenance is attached automatically. The
 # trusted publishers allow `npm stage publish` only, not `npm publish`, so a
@@ -77,3 +82,52 @@ jobs:
         run: |
           v="${GITHUB_REF_NAME#v}"
           echo "Staged relaymq $v. Nothing is public yet. To publish, with 2FA: node npm/scripts/approve.mjs $v" >> "$GITHUB_STEP_SUMMARY"
+
+  docker:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io with the workflow's own token
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Version and tags
+        id: v
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags="$image:$v"
+          # A prerelease (0.2.0-rc.1) gets only its own tag, never latest.
+          if [[ "$v" != *-* ]]; then tags="$tags,$image:${v%.*},$image:latest"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+
+      # Before setup-buildx, so the image is loaded for `docker run`.
+      - name: Build the image and use it the way a user would
+        run: |
+          docker build -t relaymq:release --build-arg VERSION=${{ steps.v.outputs.version }} .
+          IMAGE=relaymq:release WANT_VERSION=${{ steps.v.outputs.version }} tools/docker/smoke.sh
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build for amd64 and arm64, and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ steps.v.outputs.version }}
+          tags: ${{ steps.v.outputs.tags }}
+          push: true
+          provenance: mode=max
+          sbom: true
+
+      - name: Image summary
+        run: echo "Pushed ${{ steps.v.outputs.tags }}" >> "$GITHUB_STEP_SUMMARY"

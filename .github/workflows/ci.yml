@@ -1,6 +1,8 @@
 # On every push to main and every pull request, on Linux: the Go and npm
-# gates, and the npm package installed and used the way a user would
-# (npm-smoke, for linux-x64). Publishes nothing; release.yml does that, on a tag.
+# gates, the npm package installed and used the way a user would (npm-smoke,
+# for linux-x64), and the Docker image built and used the same way
+# (docker-smoke), plus a cross-build for arm64. Publishes nothing; release.yml
+# does that, on a tag.
 #
 # The UI gate is not here yet: its stale-bundle check compares a fresh build
 # with the committed one, and has only been checked on macOS.
@@ -44,3 +46,23 @@ jobs:
 
       - name: Install it the way a user would
         run: make npm-smoke
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+
+      # Before setup-buildx: with the default builder, `docker build` loads
+      # the image where `docker run` finds it.
+      - name: Build the image and use it the way a user would
+        run: make docker-smoke
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Cross-build for linux/arm64 (built, not run)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          push: false

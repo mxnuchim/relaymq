@@ -79,7 +79,10 @@ npm/scripts/                 build.mjs (cross-compile and pack), smoke.mjs,
                              publish.mjs (platforms first, then relaymq; --stage for CI),
                              approve.mjs (makes a staged release public, with 2FA),
                              version.mjs, registry.mjs (the platform list, registry checks)
-.github/workflows/release.yml  on a v* tag: gates, build, smoke, stage (trusted publishing)
+.github/workflows/release.yml  on a v* tag: gates, build, smoke, stage on npm; then the Docker image to ghcr.io
+.github/workflows/ci.yml       on every push: gates, npm smoke, Docker smoke, arm64 cross-build
+Dockerfile, .dockerignore    the image: the binary on scratch (cmd/relaymq/healthcheck.go is its HEALTHCHECK)
+tools/docker/smoke.sh        builds the image and runs it as a user would
 examples/node/               a worker, a producer and a demo, in TypeScript
 
 tools/loadgen/               a load fleet for the UI's performance budgets

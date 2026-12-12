@@ -1,5 +1,5 @@
 # One command per gate. `make gate` is what must pass before every commit.
-.PHONY: gate go-gate ui-gate ui-deps ui-build ui-check e2e perf load fixtures build npm-deps npm-gate npm-build npm-smoke
+.PHONY: gate go-gate ui-gate ui-deps ui-build ui-check e2e perf load fixtures build npm-deps npm-gate npm-build npm-smoke docker docker-smoke
 
 gate: go-gate ui-gate npm-gate
 
@@ -69,3 +69,12 @@ npm-build: npm-deps
 # way a user would (needs npm-build first).
 npm-smoke:
 	node npm/scripts/smoke.mjs
+
+# The Docker image (Dockerfile): the broker alone, on scratch. Needs Docker.
+docker:
+	docker build -t relaymq:dev --build-arg VERSION=$$(node -p 'require("./npm/relaymq/package.json").version')-dev .
+
+# Build the image and use it the way a user would: healthy, serves the UI,
+# stops gracefully, keeps its data in the volume across containers.
+docker-smoke:
+	tools/docker/smoke.sh

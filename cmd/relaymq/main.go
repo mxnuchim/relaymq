@@ -58,8 +58,9 @@ const (
 const usage = `relaymq — a local-first message broker for background jobs.
 
 Usage:
-  relaymq [flags]   start the broker
-  relaymq version   print the version and exit
+  relaymq [flags]       start the broker
+  relaymq version       print the version and exit
+  relaymq healthcheck   exit 0 if the broker at --addr answers /healthz ok, else 1
 
 Flags:
   --addr string       address to listen on (default %q, env RELAYMQ_ADDR)
@@ -90,6 +91,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if len(args) > 0 && args[0] == "version" {
 		fmt.Fprintf(stdout, "relaymq %s\n", version)
 		return exitOK
+	}
+	if len(args) > 0 && args[0] == "healthcheck" {
+		return runHealthcheck(ctx, args[1:], getenv, stdout, stderr)
 	}
 
 	cfg, err := resolveConfig(args, getenv, stderr)

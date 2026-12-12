@@ -884,6 +884,46 @@ With the licence and an `@relaymq` organisation on npm in place, the
   version at once, but serves its tarball minutes later. (Added 2026-12-12,
   after 0.1.0: see LEARNINGS.)
 
+## The Docker image
+
+### One static binary on `scratch` · *PROPOSED*
+- `Dockerfile`: a Go build stage, then `FROM scratch` with `/relaymq` and an
+  empty `/data`. About 8 MB.
+  - The build stage runs on the builder's platform and cross-compiles
+    (`CGO_ENABLED=0`), so arm64 needs no emulation.
+  - `.dockerignore` is an allow-list: `go.mod`, `cmd/` and `internal/`. The UI
+    bundle is committed in `internal/ui/dist`.
+- It runs as user 65532. `ENV RELAYMQ_ADDR=:7070 RELAYMQ_DATA_DIR=/data`,
+  `VOLUME /data`. The broker is PID 1, and `docker stop`'s SIGTERM is its
+  graceful shutdown.
+- **Rejected: a distroless or Alpine base.** The broker needs no libc, CA
+  bundle, timezone data or shell. Scratch has nothing to patch.
+- **Cost:** no shell, so no `docker exec … sh` for debugging. A bind-mounted
+  host directory must be writable by 65532.
+
+### `relaymq healthcheck` · *PROPOSED*
+A subcommand that asks `/healthz` at `--addr` or `RELAYMQ_ADDR` (loopback
+when no host is given) and exits 0 or 1. It is the image's `HEALTHCHECK`,
+because scratch has no curl. It means Compose's `service_healthy` works with
+no setup. Stdlib only. It skips any proxy from the environment, because the
+broker is local.
+
+### Published to ghcr.io from the release tag · *PROPOSED*
+- `release.yml`'s `docker` job runs after the npm job succeeds:
+  - it runs `tools/docker/smoke.sh` on the amd64 image;
+  - it builds linux/amd64 and linux/arm64;
+  - it pushes `ghcr.io/mxnuchim/relaymq:<version>`, `:<major.minor>` and
+    `:latest`, with provenance and an SBOM. Prereleases get only their own tag.
+- It uses the workflow's own `GITHUB_TOKEN` (`packages: write`): no secret to
+  store.
+- **Unlike npm, there is no staging.** The image is public as soon as it is
+  pushed, if the package is public. The tests and the smoke test run first.
+- **The first push creates the package** on GitHub. Its visibility may need
+  setting to public once, in the package's settings.
+- **Not Docker Hub (yet):** that would need an account, a token stored as a
+  secret, and the `relaymq` name there.
+- `ci.yml` runs the same smoke test, and an arm64 cross-build, on every push.
+
 ## Proposed, not yet built
 
 ### The SDK surface · *PROPOSED* (built: see "The npm package")
