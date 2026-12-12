@@ -1179,3 +1179,30 @@ Entry format:
 - payflow 932b617. `~/Documents/payflow.bundle` rebuilt and verified.
 **Files:** none in this repo; payflow only.
 **Next:** Manuchim runs it on the new computer.
+
+## 2026-12-12 12:21 WAT · payflow: one command
+**Goal:** Manuchim: "I said I want a simple project. why two commands for world and api". Make payflow one command.
+**Steps:** (payflow f362902)
+- `src/start.ts` replaces `world.ts`. `npm start` runs the bank and the merchant in-process, and the API as a child process that is restarted 1 s after it dies. The `world` and `api` scripts are gone.
+- Outages on demand replace stopping processes and restarting them with env vars:
+  - `POST /outage` (optional `{"seconds":n}`, default 30) and `DELETE /outage`, on the bank (every charge gets 503) and on the merchant (every webhook gets 500).
+  - `outageSeconds()` in `lib/http.ts` validates the length.
+- `POST /internal/crash` on the API exits the process mid-work, so the crash experiment needs no quick Ctrl-C.
+- **README:** a "Run it" section with the two commands. "See it for yourself" now uses curl for the outages and the crash.
+- **README, corrected:** a queue does not fix the API-crash case. Payments live in the API's memory, so a crash loses them even with RelayMQ; a real gateway saves to a database first. "Lost on a crash" is no longer listed as something the guide fixes. My chat message before this one had wrongly said the jobs would save step 5.
+- **Guide step 6:** four terminals (npx relaymq, npm start, worker, simulate).
+- **Guide 7.5:** a 10 s bank outage by curl. It notes that a charge's 5 attempts give about 15 s of retries.
+- **Guide 7.6:** dead letters with a 300 s merchant outage, ended by `DELETE`.
+**Result:**
+- **Without a queue, `npm start`:**
+  - the normal run of 20: 16 succeeded, 2 failed, 2 declined; 5 webhooks lost;
+  - a 10 s bank outage: all 20 failed;
+  - a crash 0.5 s into 30 payments: all 30 got no answer; the API restarted with 0 payments while the bank's charges went from 18 to 44; the merchant heard of none;
+  - SIGINT to npm start's processes: nothing left running, no port listening.
+- **The guide on a fresh clone** (empty npm cache, relaymq 0.1.2, code extracted verbatim; tsc ok):
+  - step 6, 30 payments: 27 succeeded, 2 declined, 1 failed (0119); 30 webhooks delivered; 23.1 s;
+  - 7.5, a 10 s bank outage, 30 payments: the same 27/2/1, all delivered, 25.6 s;
+  - 7.6: 5 dead letters after 65 s; the outage ended and all 5 requeued (204 each); all delivered; both queues at dead 0;
+  - cleanup: nothing left running.
+- `~/Documents/payflow.bundle` rebuilt.
+**Files:** none in this repo; payflow only.

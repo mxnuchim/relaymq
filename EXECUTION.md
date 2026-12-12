@@ -61,3 +61,6 @@ relaymq 0.1.2 is public (npm and the ghcr.io image). The approve script's "try i
 
 ## 2026-12-12 12:07 WAT
 payflow without a queue, observed: a bank outage and an API crash, measured; the simulator no longer crashes when a service is down. See `journal/EXECUTION.md` (2026-12-12 12:07 WAT).
+
+## 2026-12-12 12:21 WAT
+payflow is one command now (`npm start`), with outages and a crash on demand by curl; every README step and the RelayMQ guide re-run on a fresh clone. See `journal/EXECUTION.md` (2026-12-12 12:21 WAT).
