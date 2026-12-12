@@ -75,7 +75,9 @@ npm/relaymq/                 ← the npm package: client, startBroker(), launche
   src/errors.ts, http.ts, types.ts   the error classes, fetch, the shapes
   bin/relaymq.js  `npx relaymq`: runs the binary, passes signals on       39
   test/           32 tests, against a freshly built Go binary
-npm/scripts/                 build.mjs (cross-compile and pack), smoke.mjs
+npm/scripts/                 build.mjs (cross-compile and pack), smoke.mjs,
+                             publish.mjs (platforms first, then relaymq), version.mjs
+.github/workflows/release.yml  on a v* tag: gates, build, smoke, publish (trusted publishing)
 examples/node/               a worker, a producer and a demo, in TypeScript
 
 tools/loadgen/               a load fleet for the UI's performance budgets
@@ -793,6 +795,11 @@ relaymq                  the client (fetch only) + bin/relaymq.js + relaymq/brok
                          @relaymq/linux-x64      bin/relaymq     (os: linux,  cpu: x64)
                          … six in all; npm installs the one that matches
 ```
+
+The `optionalDependencies` exist only in the published copy, which
+`npm/scripts/build.mjs` stages in `npm/dist/relaymq`. Kept out of
+`npm/relaymq/package.json`, they stay out of its lockfile, so `npm ci` works
+before the platform packages are on the registry.
 
 The two ways to start the binary find it in the same way:
 - `bin/relaymq.js`, the `npx relaymq` launcher;

@@ -398,6 +398,30 @@ make npm-build HOST=1   # only this machine's platform; drop HOST=1 for all six
 make npm-smoke          # install those tarballs in a copy of examples/node and use them
 ```
 
+### Releasing
+
+`relaymq` and the six `@relaymq/<platform>` packages always share one version.
+
+```bash
+node npm/scripts/version.mjs 0.1.1      # sets all seven, in package.json and the lockfile
+git commit -am "release 0.1.1"
+git tag v0.1.1 && git push origin main v0.1.1
+```
+
+The tag starts `.github/workflows/release.yml`. It runs the gates, builds all
+six platforms, installs them the way a user would, and publishes through npm's
+trusted publishing, which needs no token.
+
+The first release, 0.1.0, is published by hand, because trusted publishing can
+only be set up on a package that exists:
+
+```bash
+npm login
+make npm-build                            # all six platforms, from a clean, committed tree
+node npm/scripts/publish.mjs --dry-run    # checks everything, uploads nothing
+node npm/scripts/publish.mjs              # platforms first, then relaymq; asks for 2FA codes
+```
+
 `-race` is not optional here: the broker's whole design is about concurrency.
 
 ### Developing the UI
@@ -442,3 +466,7 @@ Layout:
 | `web/` | The UI's source: data layer, views, the flow canvas, the simulator. |
 | `docs/` | Concepts, architecture, decisions, roadmap. |
 | `journal/` | Design decisions, execution log and learnings. Read it before changing anything. |
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

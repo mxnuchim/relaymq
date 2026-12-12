@@ -1,0 +1,70 @@
+# Publishes the npm packages when a version tag is pushed:
+#
+#   node npm/scripts/version.mjs 0.1.1 && git commit -am "release 0.1.1"
+#   git tag v0.1.1 && git push origin main v0.1.1
+#
+# It tests, builds all six platforms, installs them the way a user would
+# (npm-smoke), then runs npm/scripts/publish.mjs. That uses npm's trusted
+# publishing: npm checks this workflow's OIDC token against the trusted
+# publisher set on each package at npmjs.com, so no npm token is stored
+# anywhere, and provenance (which commit built it) is attached automatically.
+#
+# Trusted publishing is set per package, and a package must exist to set it,
+# so the first release (0.1.0) is published by hand: see "Releasing" in README.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  id-token: write # the OIDC token trusted publishing needs
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: The tag matches the package version
+        run: |
+          want="v$(node -p 'require("./npm/relaymq/package.json").version')"
+          if [ "$GITHUB_REF_NAME" != "$want" ]; then
+            echo "tag $GITHUB_REF_NAME does not match npm/relaymq/package.json ($want)"; exit 1
+          fi
+
+      - name: Trusted publishing needs npm 11.5.1 or later
+        run: |
+          npm --version
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$(npm --version)" \
+            || npm install -g npm@11
+
+      - name: Go gate
+        run: make go-gate
+
+      - name: npm gate
+        run: make npm-gate
+
+      - name: Build all six platforms
+        run: make npm-build
+
+      - name: Install it the way a user would
+        run: make npm-smoke
+
+      - name: Publish
+        run: node npm/scripts/publish.mjs

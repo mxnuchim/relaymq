@@ -1,8 +1,8 @@
 {
   "name": "relaymq",
   "version": "0.1.0",
-  "private": true,
   "description": "A lightweight, local-first message broker for background jobs. One install gives you the broker (npx relaymq, with a live UI) and a tiny TypeScript client.",
+  "license": "MIT",
   "keywords": [
     "queue",
     "message-queue",
@@ -46,18 +46,11 @@
   "files": [
     "dist",
     "bin",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20.19"
-  },
-  "optionalDependencies": {
-    "@relaymq/darwin-arm64": "0.1.0",
-    "@relaymq/darwin-x64": "0.1.0",
-    "@relaymq/linux-arm64": "0.1.0",
-    "@relaymq/linux-x64": "0.1.0",
-    "@relaymq/win32-arm64": "0.1.0",
-    "@relaymq/win32-x64": "0.1.0"
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",

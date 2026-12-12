@@ -232,6 +232,19 @@ Tested by 32 tests against the real binary (`make npm-gate`), and end to end by
 **Left:** publishing, which needs an npm account, a licence and a release
 workflow.
 
+**Release prep (2026-12-12).** Manuchim created the npm account and the
+`relaymq` organisation, and chose MIT. Built:
+
+- `LICENSE`;
+- `npm/scripts/publish.mjs`, which publishes the platform packages first, then
+  relaymq;
+- `npm/scripts/version.mjs`;
+- `.github/workflows/release.yml`, which publishes on a `v*` tag through
+  trusted publishing.
+
+What remains is the first publish by hand, then trusted publishing on each
+package.
+
 ---
 
 ## Working agreements

@@ -767,6 +767,11 @@ code.
   because npm's `bin` must be inside the main package.
 - An unpublished optional dependency is skipped silently, which is why
   `make npm-smoke` installs the tarballs and checks that the broker really runs.
+- The `optionalDependencies` are added by `build.mjs` to the published copy
+  only. They are not in `npm/relaymq/package.json`, because npm cannot lock a
+  package that is not on the registry yet, and `npm ci` then refuses the
+  lockfile. (Added 2026-12-12: the m7 commit had them there, and `make gate`
+  failed on a fresh clone.)
 
 ### The launcher ignores SIGINT · *PROPOSED*
 On Ctrl-C the terminal sends SIGINT to the whole process group, which includes
@@ -818,7 +823,7 @@ of them ship.
 `npm/relaymq/node_modules` is 64 MB, and it is needed only to work on the
 package.
 
-### `"private": true` until the first publish · *PROPOSED*
+### `"private": true` until the first publish · *PROPOSED* (done 2026-12-12: see the next two entries)
 Every package is marked private, so a stray `npm publish` fails. The marks come
 off once three things exist:
 - an npm account or organisation for the `@relaymq` scope;
@@ -827,6 +832,42 @@ off once three things exist:
 
 `relaymq` and `@relaymq/client` were both unclaimed on the registry when
 checked during m7 (2026-12).
+
+### MIT licence · *CONFIRMED by Manuchim, 2026-12-12*
+`LICENSE` at the repository root, and `"license": "MIT"` on all seven npm
+packages. `build.mjs` copies the file into each tarball. MIT is the usual
+licence for developer tools (esbuild, Vite and BullMQ use it). Until a licence
+existed, nobody could legally use the code.
+
+With the licence and an `@relaymq` organisation on npm in place, the
+`"private": true` marks are gone.
+
+### Releases: the first by hand, then from a version tag · *PROPOSED*
+- `npm/scripts/publish.mjs` publishes the six platform packages first, then
+  `relaymq`. In the other order, an install in between would get a relaymq
+  with no broker, because npm skips a missing optional dependency silently.
+  - It refuses a host-only build, a build of another commit or version, and a
+    dirty working tree. A version can never be published twice.
+  - Versions already on the registry are skipped, so it can be rerun after a
+    failure.
+  - Prerelease versions go to the `next` dist-tag, so `npm install relaymq`
+    never gets one.
+- `npm/scripts/version.mjs` sets the shared version: seven numbers in
+  `package.json`, and the same in `package-lock.json`. It edits the lockfile
+  directly, because `npm install` would try to fetch the unpublished platform
+  packages.
+- **0.1.0 is published by hand**, by Manuchim with his 2FA. npm's trusted
+  publishing is configured on each package's settings page, so the package has
+  to exist first.
+- **After that, `.github/workflows/release.yml` publishes on a `v*` tag.**
+  - It checks the tag against the version, runs the Go and npm gates, builds
+    all six platforms, and runs the install smoke test on Linux.
+  - It publishes through trusted publishing: no npm token is stored anywhere,
+    and npm attaches provenance itself.
+  - The UI gate is not run there. The UI bundle is committed, so it was gated
+    before the tag.
+- Once trusted publishing works, each package's publishing access can be set
+  to "Require two-factor authentication and disallow tokens".
 
 ## Proposed, not yet built
 

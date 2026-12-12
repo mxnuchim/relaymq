@@ -2,7 +2,9 @@
 // Builds everything npm needs into npm/dist:
 //
 //   npm/dist/platforms/<platform>/   one package per platform, holding the broker binary
+//   npm/dist/relaymq/                npm/relaymq as published: built, with the platforms added
 //   npm/dist/tarballs/*.tgz          `npm pack` of each, and of npm/relaymq
+//   npm/dist/build.json              the version and commit they were built from
 //
 // The tarballs are exactly what `npm publish` would upload, so installing them
 // into a fresh project (npm/scripts/smoke.mjs) tests what users would get.
@@ -39,11 +41,17 @@ const host = `${process.platform}-${process.arch}`;
 const targets = hostOnly ? TARGETS.filter((t) => t.name === host) : TARGETS;
 if (targets.length === 0) fail(`no prebuilt target for this machine (${host})`);
 
-// The relaymq package must list exactly these platform packages, at its own version.
-const wanted = Object.fromEntries(TARGETS.map((t) => [`@relaymq/${t.name}`, version]));
-if (JSON.stringify(sorted(pkg.optionalDependencies ?? {})) !== JSON.stringify(sorted(wanted))) {
-  fail(`npm/relaymq/package.json optionalDependencies must be exactly:\n${JSON.stringify(sorted(wanted), null, 2)}`);
-}
+// The published relaymq lists every platform package, at its own version, as an
+// optional dependency. They are added here, to the published copy only. In
+// npm/relaymq/package.json they would have to be in package-lock.json too, and
+// npm cannot lock a package that is not on the registry yet: `npm ci` then
+// fails on every fresh clone, and on every release, whose platform packages are
+// published only after the tests run. (journal/LEARNINGS.md, 2026-12-12.)
+if (pkg.optionalDependencies) fail("npm/relaymq/package.json must not list optionalDependencies: build.mjs adds them to the published copy");
+const platformDeps = Object.fromEntries(TARGETS.map((t) => [`@relaymq/${t.name}`, version]));
+
+// Asked before building anything, so it describes the source alone.
+const dirty = execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" }).trim() !== "";
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "tarballs"), { recursive: true });
@@ -71,6 +79,8 @@ for (const t of targets) {
     os: [t.os],
     cpu: [t.cpu],
     files: ["bin"],
+    // Scoped packages are private by default, which npm refuses on a free org.
+    publishConfig: { access: "public" },
     // Yarn PnP: unpack it, so the binary is a real file that can be executed.
     preferUnplugged: true,
   };
@@ -85,22 +95,34 @@ for (const t of targets) {
 
 step("tsc (the relaymq package)");
 execFileSync("npm", ["run", "build"], { cwd: pkgDir, stdio: "inherit" });
-if (existsSync(join(repo, "LICENSE"))) cpSync(join(repo, "LICENSE"), join(pkgDir, "LICENSE"));
+
+// The relaymq package as published: its files, and a manifest without what
+// only matters to working on it.
+const staged = join(out, "relaymq");
+for (const f of pkg.files) {
+  const src = f === "LICENSE" ? join(repo, "LICENSE") : join(pkgDir, f);
+  if (!existsSync(src)) fail(`${src} is listed in files but missing`);
+  cpSync(src, join(staged, f), { recursive: true });
+}
+const { scripts: _scripts, devDependencies: _devDependencies, ...published } = pkg;
+writeFileSync(join(staged, "package.json"), JSON.stringify({ ...published, optionalDependencies: platformDeps }, null, 2) + "\n");
 
 step("npm pack");
 const rows = [];
-for (const dir of [pkgDir, ...targets.map((t) => join(out, "platforms", t.name))]) {
+for (const dir of [staged, ...targets.map((t) => join(out, "platforms", t.name))]) {
   const [info] = JSON.parse(execFileSync("npm", ["pack", dir, "--pack-destination", join(out, "tarballs"), "--json"], { cwd: repo, encoding: "utf8" }));
   rows.push({ name: info.name, file: info.filename, packed: info.size, unpacked: info.unpackedSize });
 }
+
+// What was built, from what: publish.mjs refuses tarballs that are not a
+// full build of the commit being published.
+const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
+writeFileSync(join(out, "build.json"), JSON.stringify({ version, commit, dirty, hostOnly }, null, 2) + "\n");
 
 console.log(`\nrelaymq ${version}${hostOnly ? ` (host only: ${host})` : ""}`);
 for (const r of rows) console.log(`  ${r.name.padEnd(24)} ${kb(r.packed).padStart(9)} packed  ${kb(r.unpacked).padStart(9)} unpacked  ${r.file}`);
 console.log(`\nTarballs in ${join(out, "tarballs")}`);
 
-function sorted(o) {
-  return Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
-}
 function kb(n) {
   return n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${(n / 1024).toFixed(1)} KB`;
 }
