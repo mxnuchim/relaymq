@@ -734,3 +734,10 @@ Entry format:
 **Result:** gofmt clean, vet silent; `go test -race ./...` runs 936 tests (was 931), 0 failing. The web UI is unchanged.
 **Files:** `cmd/relaymq/banner.go` (new), `cmd/relaymq/banner_test.go` (new), `cmd/relaymq/main.go`, `cmd/relaymq/main_test.go`, `README.md`.
 **Next:** Manuchim reviews D-026 and carries on with hands-on testing.
+
+## 2026-12-12 08:49 WAT — Startup banner committed and pushed
+**Goal:** Land the banner change on main.
+**Steps:** Committed as `9cff340` (authored by mxnuchim, no attribution) and pushed.
+**Result:** `main` matches `origin/main`.
+**Files:** none beyond the 08:48 entry. The root pointer files were written after that entry, which is why this one exists. Next time, write the root pointers before the journal entry.
+**Next:** Manuchim tries the banner (`go build -o relaymq ./cmd/relaymq && ./relaymq`) and reviews D-026.
