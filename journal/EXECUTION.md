@@ -1037,3 +1037,17 @@ Entry format:
 **Next:**
 - Manuchim runs `approve.mjs 0.1.1`.
 - Then check a scratch-cache install, and that the trusted publishers no longer show "Pending validation".
+
+## 2026-12-12 11:13 WAT — relaymq 0.1.1 public
+**Goal:** Verify the first release made through the workflow.
+**Steps:** Manuchim ran `approve.mjs 0.1.1` and approved all seven. I checked the result from a scratch npm cache.
+**Result:**
+- `latest` is 0.1.1 on relaymq and on each platform package checked: darwin-arm64, linux-x64 and win32-x64.
+- Each has `dist.attestations.provenance` (`https://slsa.dev/provenance/v1`).
+- `npx --yes relaymq@0.1.1 version` prints "relaymq 0.1.1".
+- `npm install relaymq@0.1.1` added 2 packages (relaymq and darwin-arm64).
+- The installed launcher has the parent watch, and `broker.js` has the new message.
+- publish, then consume, against `startBroker()`: "got ada@example.com".
+- ROADMAP §4 updated.
+- Not checked by me: whether the trusted publisher pages still say "Pending validation". They need Manuchim's login.
+**Next:** Manuchim chooses what follows: confirming the PROPOSED decisions, a Docker image, the UI gate in Linux CI, GitHub Releases from the CHANGELOG, or something else.

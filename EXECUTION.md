@@ -46,3 +46,6 @@ The v0.1.1 release run failed its Linux smoke test, which uncovered a real bug: 
 
 ## 2026-12-12 11:06 WAT
 0.1.1 is staged on npm by the release workflow, and not public; it waits for Manuchim's approval. See `journal/EXECUTION.md` (2026-12-12 11:06 WAT).
+
+## 2026-12-12 11:13 WAT
+relaymq 0.1.1 is public: approved by Manuchim, and verified from the registry with provenance. See `journal/EXECUTION.md` (2026-12-12 11:13 WAT).

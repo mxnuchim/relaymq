@@ -158,7 +158,7 @@ UI entries in DECISIONS marked so.
 
 ---
 
-## 4. The SDK · *built and published 2026-12-12 (relaymq 0.1.0)*
+## 4. The SDK · *built and published 2026-12-12 (relaymq 0.1.0, then 0.1.1)*
 
 **Why last:** it is a client of a now-stable HTTP API, so every day it waits is a
 day of API churn it doesn't have to absorb. Its main job — automatic lease
@@ -249,7 +249,13 @@ package.
 seven packages. A clean install from the registry works: `npx relaymq@0.1.0
 version`, and `publish` → `consume` against `startBroker()`.
 
-Left: trusted publishing on each package, so `v*` tags publish from CI.
+**0.1.1 (2026-12-12), the first release through the workflow.**
+- A `v0.1.1` tag made GitHub Actions stage all seven packages through trusted
+  publishing, and Manuchim approved them with 2FA.
+- Each package carries SLSA provenance.
+- Its Linux smoke test found, and 0.1.1 fixes, a broker left running after
+  SIGTERM to `npx relaymq` (see CHANGELOG).
+- `ci.yml` now runs the gates and the smoke test on Linux for every push.
 
 ---
 
