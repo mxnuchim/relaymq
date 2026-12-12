@@ -1051,3 +1051,55 @@ Entry format:
 - ROADMAP §4 updated.
 - Not checked by me: whether the trusted publisher pages still say "Pending validation". They need Manuchim's login.
 **Next:** Manuchim chooses what follows: confirming the PROPOSED decisions, a Docker image, the UI gate in Linux CI, GitHub Releases from the CHANGELOG, or something else.
+
+## 2026-12-12 11:30 WAT — Docker image; payflow, a project to try RelayMQ on
+**Goal:** Two things Manuchim asked for:
+- a Docker image of the broker;
+- a test project, a simple payment gateway, built without relaymq, with steps for him to add it himself, by npm and by Docker.
+**Steps (Docker):**
+- `cmd/relaymq/healthcheck.go`: `relaymq healthcheck [--addr] [--timeout]` asks `/healthz` and exits 0 or 1. Tests: healthURL cases, ok/503/wrong-body/nothing-listening, RELAYMQ_ADDR, usage errors. Usage text updated.
+- `Dockerfile`: a golang:1.27-alpine build on $BUILDPLATFORM that cross-compiles, then `FROM scratch`.
+  - It runs as user 65532, with `/data` owned by that user.
+  - `ENV RELAYMQ_ADDR=:7070 RELAYMQ_DATA_DIR=/data`, `VOLUME /data`.
+  - `HEALTHCHECK` is `relaymq healthcheck`. OCI labels are set.
+- `.dockerignore` is an allow-list.
+- `tools/docker/smoke.sh` checks:
+  - the version;
+  - healthy, `/healthz` and the UI;
+  - after a publish, `docker stop` exits 0 with "relaymq stopped";
+  - a new container on the same volume still has ready=1.
+- `make docker` and `make docker-smoke`.
+- `ci.yml` gets a `docker` job: the smoke test, then an arm64 cross-build.
+- `release.yml` gets a `docker` job (needs publish):
+  - the smoke test on the release image;
+  - a buildx amd64+arm64 push to ghcr.io (`<v>`, `<major.minor>`, `latest`), with provenance (mode=max) and an SBOM, using GITHUB_TOKEN.
+- Docs: README "With Docker" (run, Compose, the uid and bind-mount note, tags) and the healthcheck under Configuration; DECISIONS "The Docker image" (3 PROPOSED); ARCHITECTURE; ROADMAP.
+**Steps (payflow, /Users/mxnuchim/Documents/payflow, its own git repo, commit 580b7f5):**
+- No dependencies at run time; Node 22.18 runs the TypeScript. `devDependencies`: typescript and @types/node, for editors.
+- A fake bank: slow, a 15% outage rate, idempotent by key, and test cards for approved, declined and always-erroring.
+- A flaky merchant webhook endpoint: 25% of deliveries get a 500, and it counts duplicates by event id.
+- The API charges the card and delivers the webhook inline, on purpose.
+- `gateway.ts` makes one attempt per call. `api-client.ts` and the `/internal` routes are there for a worker.
+- `simulate.ts` reports API latency, final statuses, and what the bank and merchant saw.
+- `ADDING-RELAYMQ.md`: Part A (npm), seven steps; Part B (Docker).
+**Result:**
+- **Go:** gofmt and vet clean; `go test -race ./cmd/...` ok; `make go-gate` ok.
+- **healthcheck against a real broker:** "healthy", exit 0; after SIGTERM, "connection refused", exit 1.
+- **Docker:** not built locally (no Docker on this Mac). It depends on CI run da44921, still pending when this was written.
+- **payflow, before RelayMQ** (a scratch copy; typecheck ok): `simulate 20` gave
+  - API median 1000 ms, slowest 1609 ms;
+  - 15 succeeded, 3 failed (bank 503), 2 declined;
+  - 3 webhooks lost.
+- **payflow, after the guide's steps**, applied verbatim to the scratch copy with relaymq 0.1.1 from npm (typecheck ok). Broker on :7077 in memory, two workers, one killed with `kill -9` at +2.5 s, `simulate 30`:
+  - API median 66 ms, slowest 80 ms;
+  - 27 succeeded, 2 declined, 1 failed (the 0119 card, after 5 attempts);
+  - all 30 webhooks delivered;
+  - the bank answered 2 repeat requests without charging again, and the merchant got 1 duplicate (ignored);
+  - both queues: acked 30, dead 0;
+  - all settled in 34.4 s, mostly the killed worker's 15 s lease plus the 0119 backoffs.
+- These numbers are quoted in the guide.
+**Files:** `cmd/relaymq/{healthcheck.go,healthcheck_test.go,main.go}`, `Dockerfile`, `.dockerignore`, `tools/docker/smoke.sh`, `Makefile`, `.github/workflows/{ci,release}.yml`, `README.md`, `docs/{DECISIONS,ARCHITECTURE,ROADMAP}.md`. payflow is outside this repo.
+**Next:**
+1. The Docker CI result.
+2. Manuchim works through ADDING-RELAYMQ.md.
+3. The image reaches ghcr.io with the next release (0.1.2). Its package may need setting to public once.

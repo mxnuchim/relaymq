@@ -49,3 +49,6 @@ The v0.1.1 release run failed its Linux smoke test, which uncovered a real bug: 
 
 ## 2026-12-12 11:13 WAT
 relaymq 0.1.1 is public: approved by Manuchim, and verified from the registry with provenance. See `journal/EXECUTION.md` (2026-12-12 11:13 WAT).
+
+## 2026-12-12 11:30 WAT
+A Docker image (scratch, `relaymq healthcheck`, CI smoke, release to ghcr.io) and payflow, a test project in ~/Documents/payflow with a tested RelayMQ guide: see `journal/EXECUTION.md` (2026-12-12 11:30 WAT).
