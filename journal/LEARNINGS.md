@@ -499,3 +499,18 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 - Anything that runs under npm must not rely on receiving signals sent to npm.
 - Test on Linux before tagging. `ci.yml` now runs the gates and the smoke test on every push to main.
 - Unsigned GitHub API calls are limited to 60 an hour. Poll a run once a minute, not every 20 seconds: I ran out mid-wait. Annotations are public; job logs need a sign-in.
+
+## 2026-12-12 11:57 WAT · ETARGET right after a release: npm's metadata cache
+**Problem:** `approve.mjs 0.1.2` printed "relaymq 0.1.2 is public. Try it". Manuchim ran `npx relaymq@0.1.2 version` about 10 s later, then again 15 s after that. Both failed: "npm error code ETARGET … No matching version found for relaymq@0.1.2". About 35 s after that, `npm view relaymq@0.1.2` on the same Mac, through his own cache, answered 0.1.2, and a scratch cache saw it too.
+**Root cause (likely; not reproduced):**
+- npm install keeps the registry's metadata for a package for up to 5 minutes (the registry's `max-age`), honouring HTTP caching. `npm view` asks the registry again every time, which is why it saw 0.1.2.
+- `approve.mjs` had itself asked npm about relaymq (`npm view relaymq@0.1.2`, to skip what is already public) minutes before approving. So the cache could hold metadata without 0.1.2.
+- A lagging registry edge would give the same error. Either way, the script's wait only checked the tarball, not the metadata an install reads.
+**Fix:**
+- `registry.mjs` `downloadable()` now also waits until the abbreviated metadata lists the version. That is the document npm install fetches: the same URL, with `Accept: application/vnd.npm.install-v1+json`.
+- The "try it" lines in `approve.mjs` and `publish.mjs` now say `npx --prefer-online …`, which revalidates the cache.
+**Also seen:** relaymq and every @relaymq package list a version `0.0.0-stage`, created at 09:10:18Z, 77 s before 0.1.0 was published by hand. It is npm's, not ours: we never published it. `latest` is unaffected (0.1.2). Left alone.
+**Rule going forward:**
+- A release isn't installable until the abbreviated metadata lists it and the tarball is served.
+- Right after a release, try it with `--prefer-online`.
+- On ETARGET in the first minutes, retry with `--prefer-online` before suspecting the publish.

@@ -159,7 +159,7 @@ UI entries in DECISIONS marked so.
 
 ---
 
-## 4. The SDK · *built and published 2026-12-12 (relaymq 0.1.0, then 0.1.1)*
+## 4. The SDK · *built and published 2026-12-12 (relaymq 0.1.0, 0.1.1, 0.1.2)*
 
 **Why last:** it is a client of a now-stable HTTP API, so every day it waits is a
 day of API churn it doesn't have to absorb. Its main job — automatic lease

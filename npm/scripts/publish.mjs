@@ -99,7 +99,7 @@ if (!dryRun && !stage) await downloadable(pkg.name);
 console.log(`\n${dryRun ? "Dry run complete: nothing was uploaded." : `${stage ? "Staged" : "Published"} relaymq ${version}:`}`);
 for (const d of done) console.log(`  ${d}`);
 if (!dryRun && stage) console.log(`\nNothing is public yet. Approve it, with 2FA: node npm/scripts/approve.mjs ${version}`);
-if (!dryRun && !stage) console.log(`\nTry it: npx relaymq@${version} version`);
+if (!dryRun && !stage) console.log(`\nTry it: npx --prefer-online relaymq@${version} version`);
 
 function published(name) {
   try {

@@ -24,23 +24,34 @@ export function published(name, version) {
   throw new Error(`could not ask the registry about ${name}@${version}:\n${r.stderr}`);
 }
 
-// Waits, for up to 15 minutes, until name@version's tarball can be downloaded.
-// The registry lists a new version at once but serves its tarball minutes
-// later, and an install in between silently skips an optional dependency.
-// That happened to 0.1.0 (journal/LEARNINGS.md, 2026-12-12).
+// Waits, for up to 15 minutes, until an install can get name@version: the
+// metadata npm install reads lists it, and its tarball can be downloaded.
+// The registry can serve either late. An install before the tarball is
+// served silently skips an optional dependency (0.1.0); one before the
+// metadata lists it fails with ETARGET. See journal/LEARNINGS.md, 2026-12-12.
 export async function downloadable(name, version) {
   const url = `https://registry.npmjs.org/${name}/-/${name.split("/").pop()}-${version}.tgz`;
   const deadline = Date.now() + 15 * 60_000;
   let said = false;
   for (;;) {
-    const res = await fetch(url, { method: "HEAD" }).catch(() => null);
-    if (res?.ok) {
+    if ((await installable(name, version)) && (await fetch(url, { method: "HEAD" }).catch(() => null))?.ok) {
       if (said) console.log(`  ${name}@${version} can be downloaded now`);
       return;
     }
-    if (Date.now() > deadline) throw new Error(`${name}@${version} still cannot be downloaded (${url}); run this again later: published versions are skipped`);
+    if (Date.now() > deadline) throw new Error(`${name}@${version} still cannot be installed (${url}); run this again later: published versions are skipped`);
     if (!said) console.log(`» waiting until ${name}@${version} can be downloaded (the registry is still processing it)`);
     said = true;
     await new Promise((r) => setTimeout(r, 10_000));
   }
+}
+
+// Does the abbreviated metadata, the document npm install fetches (the same
+// URL and Accept header), list name@version?
+async function installable(name, version) {
+  const res = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}`, {
+    headers: { accept: "application/vnd.npm.install-v1+json" },
+  }).catch(() => null);
+  if (!res?.ok) return false;
+  const doc = await res.json().catch(() => null);
+  return Boolean(doc?.versions?.[version]);
 }

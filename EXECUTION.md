@@ -55,3 +55,6 @@ A Docker image (scratch, `relaymq healthcheck`, CI smoke, release to ghcr.io) an
 
 ## 2026-12-12 11:39 WAT
 Docker CI is green; payflow can now run entirely in Docker (Compose, guide part C, its own CI); 0.1.2 is prepared and gated, waiting for Manuchim's OK to tag. See `journal/EXECUTION.md` (2026-12-12 11:39 WAT).
+
+## 2026-12-12 11:57 WAT
+relaymq 0.1.2 is public (npm and the ghcr.io image). The approve script's "try it" hit ETARGET and is fixed. payflow dropped Docker and passed a full new-computer rehearsal on 0.1.2. See `journal/EXECUTION.md` (2026-12-12 11:57 WAT).

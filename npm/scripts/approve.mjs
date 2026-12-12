@@ -47,7 +47,10 @@ for (const { name, id } of plan) {
 }
 await wait("relaymq");
 
-console.log(`\nrelaymq ${version} is public. Try it, from an empty folder: npx relaymq@${version} version`);
+// --prefer-online: this script asked npm about relaymq before approving it,
+// and npm keeps that answer, without this version, for up to 5 minutes. A
+// plain npx in that time fails with "No matching version found" (ETARGET).
+console.log(`\nrelaymq ${version} is public. Try it, from an empty folder: npx --prefer-online relaymq@${version} version`);
 
 // The id of name@version's staged upload. `npm stage list --json` has no
 // documented shape, so this accepts any entry that names the version, and an

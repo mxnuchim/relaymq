@@ -40,3 +40,6 @@ One learning in `journal/LEARNINGS.md` (2026-12-12 10:29 WAT): npm trusted publi
 
 ## 2026-12-12 10:59 WAT
 One learning in `journal/LEARNINGS.md` (2026-12-12 10:59 WAT): on Linux, npm's `sh -c` (dash) dies of a forwarded SIGTERM and orphans the command it ran.
+
+## 2026-12-12 11:57 WAT
+One learning in `journal/LEARNINGS.md` (2026-12-12 11:57 WAT): right after approval, `npx relaymq@<new>` can fail with ETARGET from npm's 5-minute metadata cache; the scripts now wait for the install metadata and suggest `--prefer-online`.

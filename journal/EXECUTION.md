@@ -1128,3 +1128,35 @@ Entry format:
 1. Manuchim's OK to push `v0.1.2`. Release run, then `approve.mjs 0.1.2`.
 2. Make the ghcr.io package public, once, in its GitHub package settings.
 3. Manuchim creates a GitHub repo for payflow and pushes it; its compose CI is the first real Docker run of payflow.
+
+## 2026-12-12 11:57 WAT · relaymq 0.1.2 public; payflow without Docker, rehearsed as a new computer
+**Goal:** publish 0.1.2 (Manuchim said "yes push the tag", then "lets publish 0.1.2"). Then drop Docker from payflow ("I don't care about it") and make it run on a new computer.
+**Steps:**
+- **Release:**
+  - Tag `v0.1.2` (9ae5e5e) pushed with Manuchim's OK.
+  - "Run 3 of release" completed successfully at about 11:50. The publish job staged all seven packages: the `approve.mjs 0.1.2 --dry-run` output listed seven stage ids. The docker job pushed the image.
+  - Manuchim approved. His first `npx relaymq@0.1.2` failed with ETARGET (see LEARNINGS, same time). Fixed in `registry.mjs`, `approve.mjs` and `publish.mjs`.
+- **payflow:**
+  - 4c76daa removed the Dockerfile, .dockerignore, compose.yaml and the compose CI. The guide is back to the npm steps only, with the headings promoted. The worker is back to `worker-${process.pid}`, byte-identical to the version tested with 0.1.1.
+  - `simulate.ts` keeps its exit code 1 when payments are still unsettled.
+  - d0e0c74 adds "On a new computer" to the README: Node 22.18+, and the `.ts` error older versions give; get the folder; the ports and how to move them.
+**Result:**
+- **0.1.2 from an empty npm cache:** `npx relaymq@0.1.2 version` prints "relaymq 0.1.2". `healthcheck` against nothing listening exits 1 with "connection refused".
+- **New-computer rehearsal:** a fresh `git clone` of payflow and an empty npm cache, on the default ports.
+  - Before RelayMQ, `simulate` (20 payments): 17 succeeded, 2 declined, 1 failed; 7 webhooks lost.
+  - Then `npm install relaymq` added 5 packages (relaymq 0.1.2 with darwin-arm64, plus the dev dependencies).
+  - Guide steps 3–5 were extracted from the markdown and applied verbatim. `tsc` ok.
+  - Ran `npx relaymq`, world, api, and two workers; one worker was killed with `kill -9` at +2.5 s; then `simulate 30`:
+    - API median 75 ms, slowest 126 ms;
+    - 27 succeeded, 2 declined, 1 failed (the 0119 card);
+    - 30 webhooks delivered;
+    - the bank answered 2 repeat requests without charging again;
+    - the merchant failed 10 deliveries, all retried;
+    - both queues: acked 30, dead 0;
+    - settled in 24.2 s.
+  - The broker stopped gracefully. No test process left running; no port left listening.
+- `downloadable()` against 0.1.2 returns in 1.7 s. The metadata check is true for 0.1.2 and false for a version that doesn't exist (9.9.9).
+**Files:** `npm/scripts/{registry,approve,publish}.mjs`, `docs/ROADMAP.md`. payflow is outside this repo.
+**Next:**
+- Manuchim puts payflow on the new computer: a GitHub repo he creates, or a git bundle.
+- The ghcr.io image is still private until made public; not needed now.
