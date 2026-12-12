@@ -997,3 +997,29 @@ Entry format:
 1. Manuchim pushes `v0.1.1`, and the workflow stages the release.
 2. He runs `approve.mjs 0.1.1`.
 3. Check the stage-list parsing, the trusted publisher validation, and a scratch-cache install.
+
+## 2026-12-12 10:59 WAT — the v0.1.1 run failed; Linux SIGTERM orphan fixed
+**Goal:** Find and fix why release run 48958948709 failed.
+**Steps:**
+- Manuchim pasted the log: the smoke test said "npx relaymq exited null on SIGTERM".
+- Read npm's `run-script` and `libnpmexec`. Tried dash locally, which did not reproduce it.
+- The smoke test now checks that the broker stops, prints the process tree, and adds a GitHub annotation.
+- `.github/workflows/ci.yml`: gates, a host build and the smoke test on Linux, on every push to main and every PR.
+- CI run 48960248466 showed the orphan (see LEARNINGS, this timestamp).
+- The launcher now watches its parent under npm. Two tests were added, 32 → 34.
+- `CHANGELOG.md` 0.1.1: the fix.
+**Result:**
+- `make gate`: exit 0. Vitest 290; npm 34 of 34.
+- The new "under npm" test fails against the old launcher and passes with the fix.
+- `make npm-smoke` passes on darwin-arm64.
+- The Linux result comes from CI after this push.
+- Nothing has been staged or published. npm has 0.1.0 only. The tag `v0.1.1` still points at 26f7cbb, without the fix.
+**Files:**
+- `npm/relaymq/bin/relaymq.js`, `npm/relaymq/test/broker.test.ts`;
+- `npm/scripts/smoke.mjs`;
+- `.github/workflows/ci.yml`;
+- `CHANGELOG.md`.
+**Next:**
+1. CI goes green on Linux.
+2. With Manuchim's OK, move `v0.1.1` to the fixed commit (nothing was published from it), which reruns the release.
+3. Then `approve.mjs 0.1.1`.

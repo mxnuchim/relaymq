@@ -479,3 +479,23 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 - CI only stages (`publish.mjs --stage`). `approve.mjs` makes a release public: platforms first, then relaymq once they can be downloaded.
 - `approve.mjs` reads stage ids defensively, and stops with the raw JSON if it cannot. Check its output on the first real staged release (0.1.1).
 - That release must happen before 2026-12-14 09:24 UTC, or the pending trusted publishers lapse. This assumes staging counts as the validating publish; confirm on the package page afterwards.
+
+## 2026-12-12 10:59 WAT — [npm/linux] SIGTERM to npx orphans the command on Linux: npm's `sh -c` is dash, which stays and dies
+**Context:** The v0.1.1 release run (48958948709) failed its smoke test: "npx relaymq exited null on SIGTERM, want 0". It passed on macOS.
+**Learning:**
+- npm runs `npx` commands and `npm run` scripts as `sh -c '<cmd>' args` (`libnpmexec`, `@npmcli/run-script`). Its signal manager forwards SIGINT and SIGTERM to that child. If the child dies of the signal, npm re-raises the signal on itself, so npx exits "killed by SIGTERM" (code null).
+- On macOS, `sh` is bash, which replaces itself with a single command, so the signal reaches our launcher. On Ubuntu, `sh` is dash.
+- The tree the smoke test printed on the CI run (48960248466) shows dash stays in between: npm exec → `sh -c 'relaymq'` → node launcher → broker. dash dies of the SIGTERM. The launcher never sees it, and the broker keeps serving. This is a real Linux bug, in 0.1.0 too, for anything that stops `npx relaymq` by PID (process managers, `kill`). Ctrl-C was unaffected, because it signals the whole process group.
+- Setting `npm_config_script_shell=/bin/dash` on macOS did not reproduce it. macOS's dash replaced itself as well, so a local check proved nothing.
+- On my Mac, npx's own exit status was intermittent: 143 once, and 0 in 18 later tries. So npx's exit status is npm's behaviour, not a contract.
+- Node's `process.ppid` is live: it read 30209, then 1 after the parent exited.
+**Fix:**
+- `bin/relaymq.js`: when `npm_lifecycle_event` is set (it is under npx, `npm exec` and `npm run`), the launcher polls `process.ppid` every 500 ms. If the parent changes, it sends the broker SIGTERM, a graceful stop.
+- Not outside npm, so `relaymq &` from a shell that then exits keeps its broker. A test covers that too.
+- Tests reproduce the Linux shape on any OS with `sh -c '… & echo $!; wait'`, then SIGKILL the shell. The test fails against the old launcher (a timeout, broker orphaned).
+- The smoke test now checks that the broker stops. It accepts npx exiting with 0 or "SIGTERM". It also checks that `node_modules/.bin/relaymq` exits 0 on SIGTERM. On a failure it prints the process tree, and as a GitHub annotation.
+**Rules going forward:**
+- A wrapper's exit status is not proof that what it wrapped stopped: check the thing itself (does the port still answer?).
+- Anything that runs under npm must not rely on receiving signals sent to npm.
+- Test on Linux before tagging. `ci.yml` now runs the gates and the smoke test on every push to main.
+- Unsigned GitHub API calls are limited to 60 an hour. Poll a run once a minute, not every 20 seconds: I ran out mid-wait. Annotations are public; job logs need a sign-in.

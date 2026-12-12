@@ -4,6 +4,12 @@ Versions of the `relaymq` npm package, and of the broker binary it carries.
 
 ## 0.1.1 · 2026-12-12
 
+- Fixed on Linux: stopping `npx relaymq` (or `npm run` of a script that runs
+  `relaymq`) with SIGTERM left the broker running. npm runs commands under
+  `sh -c`, and on Linux that shell (dash) dies of the signal without passing
+  it on. Run by npm, the `relaymq` command now stops the broker gracefully
+  when the process that ran it goes away. Pressing Ctrl-C in a terminal was
+  never affected.
 - The error for a missing broker binary now names the usual cause. npm skips
   an optional dependency it cannot fetch, without an error: after
   `--omit=optional`, or when the release is only minutes old. The error also

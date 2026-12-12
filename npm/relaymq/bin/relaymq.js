@@ -29,6 +29,23 @@ for (const sig of ["SIGTERM", "SIGHUP"]) {
   });
 }
 
+// Run by npm (npx, npm exec, npm run), this launcher's parent is the `sh -c`
+// npm starts it with. On Linux that shell is dash, which stays in between: a
+// SIGTERM to npx reaches the shell, which dies of it without passing it on, and
+// left this launcher and the broker running, orphaned. So under npm, the
+// parent disappearing is taken as the signal to stop the broker gracefully.
+// (journal/LEARNINGS.md, 2026-12-12.) Not outside npm: `relaymq &` from a
+// shell that then exits must keep its broker.
+if (process.env.npm_lifecycle_event !== undefined) {
+  const parent = process.ppid;
+  const watch = setInterval(() => {
+    if (process.ppid === parent) return;
+    clearInterval(watch);
+    if (child.exitCode === null) child.kill("SIGTERM");
+  }, 500);
+  watch.unref();
+}
+
 child.on("error", (err) => {
   console.error(`relaymq: could not run ${bin}: ${err.message}`);
   process.exit(1);

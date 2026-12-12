@@ -116,4 +116,48 @@ describe("the relaymq command", () => {
     expect(await exited, "the launcher's exit code").toBe(0);
     expect(err, "the broker logged a clean stop").toContain("relaymq stopped");
   });
+
+  // What npx does on Linux: the launcher runs under a shell that does not get
+  // out of the way, and the shell is killed. `& … wait` keeps sh in between on
+  // every platform, as Ubuntu's dash does for npm.
+  const underShell = async (env: NodeJS.ProcessEnv) => {
+    const cmd = `'${process.execPath}' '${launcher}' --addr 127.0.0.1:0 --data-dir memory & echo $!; wait`;
+    const sh = spawn("sh", ["-c", cmd], { env });
+    let out = "";
+    let err = "";
+    sh.stdout.on("data", (d: Buffer) => (out += d));
+    sh.stderr.on("data", (d: Buffer) => (err += d));
+    // stderr closes once every process holding it is gone: sh, the launcher and the broker.
+    const closed = new Promise<void>((done) => sh.stderr.on("close", () => done()));
+    const url = await new Promise<string>((ready) =>
+      sh.stderr.on("data", () => {
+        const m = /msg="relaymq listening".* url=(\S+)/.exec(err);
+        if (m) ready(m[1]!);
+      }),
+    );
+    const launcherPid = Number(out.trim());
+    sh.kill("SIGKILL");
+    return { url, launcherPid, closed, log: () => err };
+  };
+
+  it("under npm, stops the broker gracefully when the shell npm ran it in dies", async () => {
+    const r = await underShell({ ...process.env, npm_lifecycle_event: "npx" });
+    await r.closed;
+    expect(r.log(), "the broker logged a clean stop").toContain("relaymq stopped");
+    await expect(fetch(`${r.url}/healthz`), "nothing answers any more").rejects.toThrow();
+  });
+
+  it("outside npm, keeps the broker running when the shell it was started from exits", async () => {
+    const env = { ...process.env };
+    delete env.npm_lifecycle_event;
+    const r = await underShell(env);
+    try {
+      await new Promise((t) => setTimeout(t, 1500));
+      const health = await (await fetch(`${r.url}/healthz`)).json();
+      expect(health.status, "the broker still answers").toBe("ok");
+    } finally {
+      process.kill(r.launcherPid, "SIGTERM");
+      await r.closed;
+    }
+  });
 });

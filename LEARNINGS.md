@@ -37,3 +37,6 @@ One learning in `journal/LEARNINGS.md` (2026-12-12 10:18 WAT): a new version's m
 
 ## 2026-12-12 10:29 WAT
 One learning in `journal/LEARNINGS.md` (2026-12-12 10:29 WAT): npm trusted publishers can be limited to `npm stage publish`, and `npm trust` sets them up from the CLI.
+
+## 2026-12-12 10:59 WAT
+One learning in `journal/LEARNINGS.md` (2026-12-12 10:59 WAT): on Linux, npm's `sh -c` (dash) dies of a forwarded SIGTERM and orphans the command it ran.

@@ -40,3 +40,6 @@ Releases now stage from CI and go public only when Manuchim approves with 2FA (`
 
 ## 2026-12-12 10:39 WAT
 0.1.1 prepared (commit 26f7cbb) and rehearsed from a fresh clone; the tag waits for Manuchim: see `journal/EXECUTION.md` (2026-12-12 10:39 WAT).
+
+## 2026-12-12 10:59 WAT
+The v0.1.1 release run failed its Linux smoke test, which uncovered a real bug: on Linux, SIGTERM to `npx relaymq` orphaned the broker. Fixed in the launcher; see `journal/EXECUTION.md` (2026-12-12 10:59 WAT).
