@@ -868,6 +868,17 @@ With the licence and an `@relaymq` organisation on npm in place, the
     before the tag.
 - Once trusted publishing works, each package's publishing access can be set
   to "Require two-factor authentication and disallow tokens".
+- **Superseded in part, 2026-12-12: CI stages, and Manuchim approves.**
+  - The trusted publishers allow `npm stage publish` only, as npm's settings
+    page and docs recommend. Manuchim set the first one up that way.
+  - So the workflow runs `publish.mjs --stage`. That uploads all seven, and
+    none is public.
+  - `npm/scripts/approve.mjs <version>` approves them with his 2FA:
+    platforms first, then relaymq once each platform can be downloaded.
+  - A pushed tag, or a stolen GitHub token, can never put a version in front
+    of users without a human's 2FA.
+  - The cost is a few minutes per release. npm offers to skip 2FA for five
+    minutes, which covers all seven approvals.
 - `publish.mjs` publishes relaymq only once every platform tarball can be
   downloaded, and then waits for relaymq's own. The registry lists a new
   version at once, but serves its tarball minutes later. (Added 2026-12-12,

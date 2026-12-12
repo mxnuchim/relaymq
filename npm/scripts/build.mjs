@@ -18,6 +18,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { TARGETS } from "./registry.mjs";
 
 const repo = resolve(import.meta.dirname, "../..");
 const pkgDir = join(repo, "npm/relaymq");
@@ -25,16 +26,6 @@ const out = join(repo, "npm/dist");
 const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
 const version = pkg.version;
 
-// npm names platforms after process.platform and process.arch; Go after
-// GOOS and GOARCH. This is the one place the two are matched up.
-const TARGETS = [
-  { name: "darwin-arm64", goos: "darwin", goarch: "arm64", os: "darwin", cpu: "arm64", label: "macOS on Apple silicon" },
-  { name: "darwin-x64", goos: "darwin", goarch: "amd64", os: "darwin", cpu: "x64", label: "macOS on Intel" },
-  { name: "linux-arm64", goos: "linux", goarch: "arm64", os: "linux", cpu: "arm64", label: "Linux on arm64" },
-  { name: "linux-x64", goos: "linux", goarch: "amd64", os: "linux", cpu: "x64", label: "Linux on x64" },
-  { name: "win32-arm64", goos: "windows", goarch: "arm64", os: "win32", cpu: "arm64", label: "Windows on arm64" },
-  { name: "win32-x64", goos: "windows", goarch: "amd64", os: "win32", cpu: "x64", label: "Windows on x64" },
-];
 
 const hostOnly = process.argv.includes("--host");
 const host = `${process.platform}-${process.arch}`;

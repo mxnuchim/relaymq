@@ -76,8 +76,10 @@ npm/relaymq/                 ← the npm package: client, startBroker(), launche
   bin/relaymq.js  `npx relaymq`: runs the binary, passes signals on       39
   test/           32 tests, against a freshly built Go binary
 npm/scripts/                 build.mjs (cross-compile and pack), smoke.mjs,
-                             publish.mjs (platforms first, then relaymq), version.mjs
-.github/workflows/release.yml  on a v* tag: gates, build, smoke, publish (trusted publishing)
+                             publish.mjs (platforms first, then relaymq; --stage for CI),
+                             approve.mjs (makes a staged release public, with 2FA),
+                             version.mjs, registry.mjs (the platform list, registry checks)
+.github/workflows/release.yml  on a v* tag: gates, build, smoke, stage (trusted publishing)
 examples/node/               a worker, a producer and a demo, in TypeScript
 
 tools/loadgen/               a load fleet for the UI's performance budgets

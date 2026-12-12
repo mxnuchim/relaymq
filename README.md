@@ -408,8 +408,14 @@ git tag v0.1.1 && git push origin main v0.1.1
 ```
 
 The tag starts `.github/workflows/release.yml`. It runs the gates, builds all
-six platforms, installs them the way a user would, and publishes through npm's
-trusted publishing, which needs no token.
+six platforms, installs them the way a user would, and **stages** all seven
+packages through npm's trusted publishing, with no token. Staged packages are
+uploaded but not public. To make them public, with your 2FA:
+
+```bash
+node npm/scripts/approve.mjs 0.1.1 --dry-run   # what is staged
+node npm/scripts/approve.mjs 0.1.1             # platforms first, then relaymq once they can be downloaded
+```
 
 The first release, 0.1.0, was published by hand, because trusted publishing can
 only be set up on a package that exists:

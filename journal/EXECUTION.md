@@ -941,3 +941,29 @@ Entry format:
 **Next:**
 - Trusted publishing on each of the seven packages, then "require 2FA, disallow tokens".
 - The broker.ts message ships with the next release (0.1.1).
+
+## 2026-12-12 10:29 WAT — staged releases
+**Goal:** Make the release workflow fit the trusted publisher Manuchim set up ("npm stage publish" only), and give him a fast way to configure the other six packages.
+**Steps:**
+- Read `npm help stage` and `npm help trust` (see LEARNINGS, this timestamp).
+- `npm/scripts/registry.mjs`: one platform list (`TARGETS`, `PLATFORM_PACKAGES`), `published()` and `downloadable()`. `build.mjs` and `publish.mjs` import it.
+- `publish.mjs --stage` runs `npm stage publish` from each built package directory, with no download waits. It ends by saying to run `approve.mjs`.
+- `npm/scripts/approve.mjs <version> [--dry-run]`:
+  - finds every stage id first;
+  - approves the platforms, waits until each can be downloaded, then approves relaymq;
+  - skips packages that are already public.
+- `release.yml`:
+  - installs npm@11 and checks that `npm stage` exists;
+  - stages instead of publishing;
+  - writes the approve command to the job summary.
+- Docs: README "Releasing"; DECISIONS (CI stages, Manuchim approves); the ARCHITECTURE file map.
+**Result:**
+- `approve.mjs 0.1.0 --dry-run` reports all seven "already public".
+- `npm stage publish --dry-run` in `npm/dist/platforms/darwin-x64` packed the same shasum as the published 0.1.0 tarball (8629a9ee…), then refused the existing version, as expected.
+- `make npm-gate`: 32 of 32. The workflow YAML parses.
+- `make npm-build HOST=1` works after the refactor.
+- Not yet exercised: a real staged upload and a real approval. Both wait for 0.1.1.
+**Files:** `npm/scripts/{registry,approve,publish,build}.mjs`, `.github/workflows/release.yml`, `README.md`, `docs/{DECISIONS,ARCHITECTURE}.md`.
+**Next:**
+1. Manuchim sets up trusted publishing (stage only) and publishing access on the other six.
+2. Release 0.1.1 before 2026-12-14 09:24 UTC, to validate the trusted publishers.

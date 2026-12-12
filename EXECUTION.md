@@ -34,3 +34,6 @@ npm release prep (MIT licence, publish/version scripts, release workflow) and a 
 
 ## 2026-12-12 10:18 WAT
 relaymq 0.1.0 is on npm. The first npx try missed the broker (registry lag), and publish.mjs now waits for it: see `journal/EXECUTION.md` (2026-12-12 10:18 WAT).
+
+## 2026-12-12 10:29 WAT
+Releases now stage from CI and go public only when Manuchim approves with 2FA (`approve.mjs`), matching the trusted publisher he set up: see `journal/EXECUTION.md` (2026-12-12 10:29 WAT).

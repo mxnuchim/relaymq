@@ -34,3 +34,6 @@ One learning in `journal/LEARNINGS.md` (2026-12-12 10:02 WAT): unpublished optio
 
 ## 2026-12-12 10:18 WAT
 One learning in `journal/LEARNINGS.md` (2026-12-12 10:18 WAT): a new version's metadata appears before its tarball, so an install in between silently skips the optional broker, and npx caches the result.
+
+## 2026-12-12 10:29 WAT
+One learning in `journal/LEARNINGS.md` (2026-12-12 10:29 WAT): npm trusted publishers can be limited to `npm stage publish`, and `npm trust` sets them up from the CLI.

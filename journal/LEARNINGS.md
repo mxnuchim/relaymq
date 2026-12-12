@@ -465,3 +465,17 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 - `publish.mjs` waits until every platform tarball can be downloaded before it publishes relaymq, and waits for relaymq's tarball before it says "Try it".
 - The launcher's not-installed message names this cause and the npx cache fix.
 - After any release, test from a scratch cache (`npm_config_cache=<tmp>`), never from the cache that did the publishing.
+
+## 2026-12-12 10:29 WAT — [npm] Trusted publishers can be limited to staging, and `npm trust` configures them in bulk
+**Context:** Manuchim added the trusted publisher to `@relaymq/darwin-arm64` on npmjs.com. It came up with permissions "npm stage publish" and "npm dist-tag", not "npm publish", and with "Pending validation: publish once before Dec 14, 2026, 9:24 AM UTC". The release workflow ran a plain `npm publish`, which that configuration would refuse.
+**Learning (from `npm help stage` and `npm help trust`, npm 11.19.1):**
+- `npm stage publish` uploads a version that is not public. `npm stage approve <id>` publishes it, and asks for 2FA. npm recommends trust relationships that allow staging only.
+- A staged version takes its number, so it cannot be staged or published again until it is approved or rejected. Its dist-tag is fixed when it is staged.
+- The short-lived OIDC tokens can run `npm stage publish` and `npm publish`, but not `npm stage list` or `npm stage approve`. So approval always happens on a maintainer's machine.
+- `npm trust github <pkg> --file release.yml --repo owner/repo --allow-stage-publish --yes` creates the relationship from the CLI. It needs 2FA, which the browser page can skip for five minutes. There is one relationship per package. `npm trust list` needs 2FA too.
+- The `--json` shape of `npm stage list` is not documented. It printed `[]` with nothing staged.
+- Every package also lists a `0.0.0-stage` version, created about 2.5 minutes before 0.1.0. We did not publish it. `latest` is 0.1.0.
+**Rule going forward:**
+- CI only stages (`publish.mjs --stage`). `approve.mjs` makes a release public: platforms first, then relaymq once they can be downloaded.
+- `approve.mjs` reads stage ids defensively, and stops with the raw JSON if it cannot. Check its output on the first real staged release (0.1.1).
+- That release must happen before 2026-12-14 09:24 UTC, or the pending trusted publishers lapse. This assumes staging counts as the validating publish; confirm on the package page afterwards.
