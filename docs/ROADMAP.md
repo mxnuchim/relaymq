@@ -12,12 +12,14 @@ Working and tested: the message state machine, actor-based concurrency, the JSON
 HTTP API, long polling, exponential backoff with jitter, lease extension,
 dead-lettering with cause, publish deduplication, retention, graceful shutdown,
 **durability** (a per-queue write-ahead log with group commit, replay on
-startup, compaction and crash recovery), **live events** over SSE, and **the
-web UI**, served by the binary at `/`.
+startup, compaction and crash recovery), **live events** over SSE, **the
+web UI**, served by the binary at `/`, and **the npm package** (`relaymq`): the
+broker for six platforms plus a TypeScript client, built and tested but not yet
+published.
 
 The Go code runs under `go test -race ./...` with zero third-party
-dependencies. The UI (`web/`) has its own gate, `make ui-gate`, and `make gate`
-runs both.
+dependencies. The UI (`web/`) has its own gate, `make ui-gate`, the npm package
+(`npm/relaymq`) has `make npm-gate`, and `make gate` runs all three.
 
 ```bash
 gofmt -l .          # must print nothing
@@ -32,7 +34,9 @@ go test -race ./... # must pass
   The log is for recovery, not for "what happened to message 7 last week".
 - **History from before a tab opened.** The UI knows exact counts, but a
   message's story only from the moment the tab saw it. See section 3.
-- **An SDK.** The HTTP API is the only client surface.
+- **Clients for other languages.** The npm package is the only SDK; anything
+  else talks HTTP, which is the whole API.
+- **A Docker image.** Later, after npm.
 - **Clustering, replication, multi-node anything.** Explicit non-goals.
 
 ---
@@ -154,7 +158,7 @@ UI entries in DECISIONS marked so.
 
 ---
 
-## 4. The SDK
+## 4. The SDK · *built 2026-12-12, not yet published*
 
 **Why last:** it is a client of a now-stable HTTP API, so every day it waits is a
 day of API churn it doesn't have to absorb. Its main job — automatic lease
@@ -188,6 +192,45 @@ Three things it must get right:
 
 Open: whether `consume` manages its own concurrency (a worker pool) or hands one
 job at a time to the caller.
+
+### What was built (m7)
+
+The `relaymq` npm package (`npm/relaymq`), which carries both halves:
+
+- **The broker**, as `npx relaymq`. The Go binary is cross-compiled for macOS,
+  Linux and Windows on arm64 and x64, and each lands in its own package
+  (`@relaymq/darwin-arm64`, …) that npm installs only on a matching machine,
+  as esbuild does. About 3 MB packed each; no install script, no download.
+- **The client**, `new RelayMQ()`: the surface above, plus queues, dead letters,
+  requeue, deletion, and `receive()` for doing it by hand. It uses only
+  `fetch`, so it runs in Node, Bun, Deno, browsers and edge runtimes.
+- **`startBroker()`** from `relaymq/broker`: a throwaway in-memory broker on a
+  free port, for tests and scripts.
+
+The three things it had to get right:
+
+1. Lease extension runs at half the remaining lease, from the deadline the
+   broker returned, with a 100 ms floor.
+2. Return acks, throw nacks, and the error is reported to `onError`.
+3. A lost lease aborts `job.signal` with a `LeaseLostError`, and the job is
+   neither acked nor nacked: the broker already gave it away.
+
+The open question was answered with an option: `concurrency` (default 1).
+One job at a time is the honest default for a background worker, and a pool is
+one number away.
+
+Tested by 32 tests against the real binary (`make npm-gate`), and end to end by
+`make npm-smoke`. That installs the packed tarballs into a copy of
+`examples/node`, then:
+
+- runs `npx relaymq`;
+- typechecks under three module resolutions;
+- runs the demo;
+- loads the package from CommonJS;
+- runs a worker and a producer as separate processes.
+
+**Left:** publishing, which needs an npm account, a licence and a release
+workflow.
 
 ---
 

@@ -1,0 +1,72 @@
+{
+  "name": "relaymq",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A lightweight, local-first message broker for background jobs. One install gives you the broker (npx relaymq, with a live UI) and a tiny TypeScript client.",
+  "keywords": [
+    "queue",
+    "message-queue",
+    "message-broker",
+    "jobs",
+    "background-jobs",
+    "worker"
+  ],
+  "homepage": "https://github.com/mxnuchim/relaymq#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mxnuchim/relaymq.git",
+    "directory": "npm/relaymq"
+  },
+  "bugs": "https://github.com/mxnuchim/relaymq/issues",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./broker": {
+      "types": "./dist/broker.d.ts",
+      "default": "./dist/broker.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "broker": [
+        "./dist/broker.d.ts"
+      ]
+    }
+  },
+  "bin": {
+    "relaymq": "bin/relaymq.js"
+  },
+  "files": [
+    "dist",
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.19"
+  },
+  "optionalDependencies": {
+    "@relaymq/darwin-arm64": "0.1.0",
+    "@relaymq/darwin-x64": "0.1.0",
+    "@relaymq/linux-arm64": "0.1.0",
+    "@relaymq/linux-x64": "0.1.0",
+    "@relaymq/win32-arm64": "0.1.0",
+    "@relaymq/win32-x64": "0.1.0"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "npm run build && vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}

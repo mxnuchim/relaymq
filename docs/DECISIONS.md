@@ -745,9 +745,92 @@ offers deletion only for `sandbox`, after a simulation has stopped. Deleting
 real queues from the UI would need a confirmation step, and is left for when
 someone asks for it.
 
+## The npm package
+
+### `npm install relaymq` carries the broker, through one package per platform · *PROPOSED*
+Six packages, `@relaymq/{darwin,linux,win32}-{arm64,x64}`. Each holds one
+static Go binary (`CGO_ENABLED=0`, `-trimpath -s -w`, the version stamped
+with `-X main.version`) and declares `os` and `cpu`. The main package lists all
+six as `optionalDependencies`, so npm installs only the one that matches the
+machine and skips the rest. This is how esbuild, swc and turbo ship native
+code.
+
+**Rejected:**
+- A `postinstall` that downloads the binary. It breaks offline and
+  `--ignore-scripts` installs, and it is a network call at install time that
+  this project would have to host.
+- One package holding every binary. That is about 45 MB for every install.
+
+**Cost:**
+- Six packages to publish in step, platform packages first.
+- `bin/relaymq.js` is a Node launcher around the binary, not the binary itself,
+  because npm's `bin` must be inside the main package.
+- An unpublished optional dependency is skipped silently, which is why
+  `make npm-smoke` installs the tarballs and checks that the broker really runs.
+
+### The launcher ignores SIGINT · *PROPOSED*
+On Ctrl-C the terminal sends SIGINT to the whole process group, which includes
+the broker. If the launcher forwarded it as well, the broker would see two, and
+its second SIGINT means "force quit". So the launcher ignores SIGINT, forwards
+SIGTERM and SIGHUP, and exits with the broker's code.
+
+### ESM only, Node 20.19 or newer · *PROPOSED*
+Node 20.19 and 22.12 can `require()` an ES module, so CommonJS callers are
+served without a second build. `make npm-smoke` checks `require("relaymq")`.
+`typesVersions` covers TypeScript's old `node10` resolution for
+`relaymq/broker`. Node 18 is out of support.
+
+### The client is `fetch` and nothing else · *PROPOSED*
+There are no runtime dependencies and no Node-only APIs in `relaymq`.
+`relaymq/broker` is the one entry that spawns processes. So the client runs
+anywhere `fetch` does, and a custom `fetch` can be passed in.
+
+### `consume()` semantics · *PROPOSED*
+- Concurrency defaults to 1.
+- The lease is extended at half the remaining time, from the broker's
+  `lease_deadline`, never sooner than 100 ms apart.
+- Return acks and throw nacks.
+- A 404 or 409 on extend or settle means the lease is gone. The handler's
+  `job.signal` aborts with `LeaseLostError`, and nothing is settled.
+- A missing queue is waited for, every second.
+- Connection errors back off from 500 ms to 10 s with jitter.
+- `stop()` waits for the jobs that are running.
+
+**Assumes** the client's clock is within a few seconds of the broker's, since
+the deadline is an absolute time. This holds on one machine, which is the
+product.
+
+### The listening log line carries the real URL · *PROPOSED*
+`msg="relaymq listening" … url=http://127.0.0.1:54321`. With `--addr :0` the
+port is only known after the bind, and `startBroker()` reads it from this line.
+It is additive: the `addr` field is unchanged.
+
+### The npm package's dependencies · *PROPOSED*
+There are no runtime dependencies. The development dependencies are below; none
+of them ship.
+
+| Development | Version | On disk | Why |
+|---|---|---|---|
+| `typescript` | 6.0.3 | 24 MB | Builds `dist/` and its `.d.ts` files, with strict types. |
+| `vitest` | 5.1.2 | 3.3 MB | Tests, which build and run the real Go binary. |
+| `@types/node` | 26.6.12 | 2.7 MB | Types for `relaymq/broker` and the launcher. |
+
+`npm/relaymq/node_modules` is 64 MB, and it is needed only to work on the
+package.
+
+### `"private": true` until the first publish · *PROPOSED*
+Every package is marked private, so a stray `npm publish` fails. The marks come
+off once three things exist:
+- an npm account or organisation for the `@relaymq` scope;
+- a licence (the repository has no LICENSE file yet);
+- a release workflow.
+
+`relaymq` and `@relaymq/client` were both unclaimed on the registry when
+checked during m7 (2026-12).
+
 ## Proposed, not yet built
 
-### The SDK surface · *PROPOSED*
+### The SDK surface · *PROPOSED* (built: see "The npm package")
 ```ts
 await relaymq.publish("emails", { to: "ada@example.com" });
 

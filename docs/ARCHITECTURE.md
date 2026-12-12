@@ -68,6 +68,16 @@ web/                         ← the UI's source (Node only to change it)
   e2e/          Playwright, each test against the real binary
   fixtures/     streams recorded from the real broker, for the tests
 
+npm/relaymq/                 ← the npm package: client, startBroker(), launcher
+  src/client.ts   RelayMQ: publish, receive, queues, dead letters        244
+  src/consume.ts  the worker loop: leases extended, ack/nack, stop()     241
+  src/broker.ts   startBroker(), and finding the platform's binary       141
+  src/errors.ts, http.ts, types.ts   the error classes, fetch, the shapes
+  bin/relaymq.js  `npx relaymq`: runs the binary, passes signals on       39
+  test/           32 tests, against a freshly built Go binary
+npm/scripts/                 build.mjs (cross-compile and pack), smoke.mjs
+examples/node/               a worker, a producer and a demo, in TypeScript
+
 tools/loadgen/               a load fleet for the UI's performance budgets
 tools/fixtures/              records the fixtures in web/fixtures
 
@@ -771,6 +781,39 @@ own fetches need the rest.
 | `make perf` | 60s at ≥2,000 events/s from `tools/loadgen`, frame times from `requestAnimationFrame`, and a 10-minute JS heap soak through the Chrome DevTools Protocol. |
 
 ---
+
+## The npm package — `npm/relaymq`
+
+A second client of the public API, like the UI, and the way a Node project
+gets the broker without Go.
+
+```
+relaymq                  the client (fetch only) + bin/relaymq.js + relaymq/broker
+  optionalDependencies → @relaymq/darwin-arm64   bin/relaymq     (os: darwin, cpu: arm64)
+                         @relaymq/linux-x64      bin/relaymq     (os: linux,  cpu: x64)
+                         … six in all; npm installs the one that matches
+```
+
+The two ways to start the binary find it in the same way:
+- `bin/relaymq.js`, the `npx relaymq` launcher;
+- `startBroker()`.
+
+Both use `RELAYMQ_BINARY` if it is set. Otherwise they resolve
+`@relaymq/<platform>-<arch>/bin/relaymq` with `createRequire`.
+
+`startBroker()` runs the binary with `--addr 127.0.0.1:0 --data-dir memory`.
+It waits for the `relaymq listening … url=` line on stderr, then hands back a
+client already pointed at that URL. It keeps reading stderr afterwards, so
+the broker never blocks on a full pipe.
+
+`consume()` runs one loop per concurrency slot. Each loop long-polls `receive`
+for 20 s, runs the handler, and arms one timer per job that calls `extend` at
+half the remaining lease. When a call says the lease is gone (404 or 409), the
+job's `AbortSignal` fires. `stop()` aborts the polls, but not the handlers, and
+resolves when the last running job settles.
+
+The tests (`vitest`) build the Go binary once, in `globalSetup`. Every test then
+runs against a real broker: nothing is mocked.
 
 ## One request, end to end
 

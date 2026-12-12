@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -450,5 +451,44 @@ func TestRoutesSendEachPathToTheAPIOrTheUI(t *testing.T) {
 				t.Errorf("%s %s answered with the app's HTML; API paths must never fall through to the UI", tt.method, tt.path)
 			}
 		})
+	}
+}
+
+// With --addr :0 the system picks the port, and the listening line says which
+// one in url=. startBroker() in the npm package depends on this.
+func TestTheListeningLineCarriesTheRealURL(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var (
+		mu     sync.Mutex
+		stderr strings.Builder
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(ctx, []string{"--addr", "127.0.0.1:0", "--data-dir", "memory"}, noEnv, io.Discard, &lockedWriter{mu: &mu, w: &stderr})
+	}()
+	defer func() { cancel(); <-done }()
+
+	re := regexp.MustCompile(`msg="relaymq listening" .*url=(http://127\.0\.0\.1:(\d+))`)
+	var url string
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && url == ""; time.Sleep(10 * time.Millisecond) {
+		mu.Lock()
+		if m := re.FindStringSubmatch(stderr.String()); m != nil && m[2] != "0" {
+			url = m[1]
+		}
+		mu.Unlock()
+	}
+	if url == "" {
+		mu.Lock()
+		defer mu.Unlock()
+		t.Fatalf("no listening line with a real url= within 5s:\n%s", stderr.String())
+	}
+	resp, err := client.Get(url + "/healthz")
+	if err != nil {
+		t.Fatalf("GET %s/healthz: %v", url, err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET %s/healthz = %d, want 200", url, resp.StatusCode)
 	}
 }

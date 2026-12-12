@@ -98,6 +98,41 @@ in the page on a `sandbox` queue of their own, through the same API. Crash a
 consumer from the flow view and watch the broker hand its message to another
 one when the lease runs out.
 
+## From Node and TypeScript
+
+The `relaymq` npm package carries the broker and a small TypeScript client, so
+a Node project needs no Go toolchain:
+
+```sh
+npm install relaymq
+npx relaymq            # the broker and its UI, as above
+```
+
+```ts
+import { RelayMQ } from "relaymq";
+
+const mq = new RelayMQ(); // http://localhost:7070, or RELAYMQ_URL
+
+await mq.publish("emails", { to: "ada@example.com" });
+
+mq.consume("emails", async (job) => {
+  await sendEmail(job.body); // the lease is extended while this runs
+});                          // returns → acked. throws → retried, then dead-lettered.
+```
+
+For tests and scripts, `startBroker()` from `relaymq/broker` starts a
+throwaway in-memory broker on a free port and stops it when you are done.
+The package's own [README](npm/relaymq/README.md) has the whole API, and
+[examples/node](examples/node) has a worker, a producer and a demo.
+
+> Not published to the npm registry yet. Until it is, build the tarballs
+> with `make npm-build` and install them by path. `make npm-smoke` does exactly
+> that, in a copy of `examples/node`, and checks the result works.
+
+The package installs the right broker binary for the machine through
+per-platform packages (`@relaymq/darwin-arm64`, `@relaymq/linux-x64`, …),
+the way esbuild does. There is no install script and no download.
+
 ## How delivery works
 
 Every message is always in exactly one state:
@@ -332,8 +367,9 @@ The flag beats the environment, which beats the default.
 
 At a terminal the broker prints the banner above, in colour unless `NO_COLOR`
 is set. When its output goes to a file or a pipe it logs one `key=value` line
-per event instead (`msg="relaymq listening" addr=:7070 …`), which is what log
-tools expect.
+per event instead (`msg="relaymq listening" addr=:7070 … url=http://localhost:7070`),
+which is what log tools expect. The `url` field carries the real port, even
+with `--addr :0`, which is how `startBroker()` finds a broker it started.
 
 `SIGINT` or `SIGTERM` drains in-flight HTTP requests, then stops the queues,
 compacting each queue's log into a snapshot so the next start is quick.
@@ -347,8 +383,19 @@ and leaves the files untouched. Only one broker can use a data dir at a time.
 ## Development
 
 ```bash
-make gate      # the Go gate and the UI gate; must pass before every commit
+make gate      # the Go, UI and npm gates; must pass before every commit
 make go-gate   # gofmt, go vet, go test -race
+make npm-gate  # the npm package: typecheck, and its tests against the real binary
+```
+
+### Developing the npm package
+
+`npm/relaymq` is the package; `npm/scripts/build.mjs` cross-compiles the
+broker for six platforms and packs everything into `npm/dist/tarballs`.
+
+```bash
+make npm-build HOST=1   # only this machine's platform; drop HOST=1 for all six
+make npm-smoke          # install those tarballs in a copy of examples/node and use them
 ```
 
 `-race` is not optional here: the broker's whole design is about concurrency.

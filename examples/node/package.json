@@ -1,0 +1,23 @@
+{
+  "name": "relaymq-example",
+  "private": true,
+  "type": "module",
+  "description": "Using RelayMQ from a TypeScript project: a broker, a producer and a worker.",
+  "scripts": {
+    "broker": "relaymq",
+    "worker": "node worker.ts",
+    "producer": "node producer.ts",
+    "demo": "node demo.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "relaymq": "^0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^6.0.3"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

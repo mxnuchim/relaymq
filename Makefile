@@ -1,7 +1,7 @@
 # One command per gate. `make gate` is what must pass before every commit.
-.PHONY: gate go-gate ui-gate ui-deps ui-build ui-check e2e perf load fixtures build
+.PHONY: gate go-gate ui-gate ui-deps ui-build ui-check e2e perf load fixtures build npm-deps npm-gate npm-build npm-smoke
 
-gate: go-gate ui-gate
+gate: go-gate ui-gate npm-gate
 
 # The Go gate (CLAUDE.md): formatted, vetted, race-tested.
 go-gate:
@@ -50,3 +50,22 @@ fixtures:
 
 build:
 	go build -o relaymq ./cmd/relaymq
+
+# The npm package (npm/relaymq): the TypeScript client, startBroker() and the
+# `relaymq` launcher. Its tests build the Go binary and run against it.
+npm-deps:
+	@cd npm/relaymq && if [ ! -d node_modules ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then npm ci; fi
+
+npm-gate: npm-deps
+	cd npm/relaymq && npm run typecheck
+	cd npm/relaymq && npm test
+
+# Cross-compile the six platform packages and pack every tarball into
+# npm/dist/tarballs. HOST=1 builds only this machine's platform.
+npm-build: npm-deps
+	node npm/scripts/build.mjs $(if $(HOST),--host,)
+
+# Install the packed tarballs into a copy of examples/node and use them the
+# way a user would (needs npm-build first).
+npm-smoke:
+	node npm/scripts/smoke.mjs

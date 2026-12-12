@@ -418,3 +418,28 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** The simulation e2e test failed once in three runs: no `lease_expired` from the crashed sim-1.
 **Learning:** The test waited for the panel to say "Working on #N", then crashed sim-1. The panel updates up to 500ms late, and pressing through the menu takes a few hundred ms more, so a job of 1.5–2.5s could finish in between. sim-1 then crashed holding nothing, so there was no lease to expire. The panel hid this, because it always said "abandoned its lease".
 **Rule going forward:** When a test needs a precondition at the moment of an action, check the action's real result afterwards and retry if needed, instead of trusting a check made before it. Make the UI say what actually happened, which also gives the test something to read.
+
+## 2026-12-12 09:44 WAT — [node] `removeAllListeners("exit")` silently removed someone else's waiter
+**Context:** `startBroker()` in `npm/relaymq/src/broker.ts`. Every test using it hung at `stop()`.
+**Learning:** After the broker was ready, the code called `child.removeAllListeners("exit")` to drop its own early-exit handler. That also removed the listener `stop()` had added to learn the process had ended, so `stop()` never resolved. Node gives no warning: the event fires, and nobody is listening.
+**Rule going forward:** Remove only listeners you added, by reference (`off(event, fn)`). Never `removeAllListeners` on an emitter you share with other code.
+
+## 2026-12-12 09:44 WAT — [node] A launcher must not forward SIGINT to the process it runs
+**Context:** `npm/relaymq/bin/relaymq.js` runs the Go broker as a child process for `npx relaymq`.
+**Learning:** Ctrl-C makes the terminal send SIGINT to the whole foreground process group: npx, the launcher, and the broker. A launcher that also forwarded SIGINT made the broker see two, and the broker treats a second SIGINT as "force quit", which skipped the graceful drain and compaction. SIGTERM and SIGHUP come from a single sender (systemd, a supervisor, a closed terminal), so those must be forwarded.
+**Rule going forward:** A wrapper process ignores SIGINT, forwards SIGTERM and SIGHUP, and exits with the child's code, or `128 + signal number`.
+
+## 2026-12-12 09:44 WAT — [npm] `npx --no pkg --flag` hands `--flag` to npm, not to the package
+**Context:** The smoke test ran `npx --no relaymq --addr 127.0.0.1:0` (with `--no` meaning "never prompt to install"). npm 11 warned "Unknown cli config --addr", and the broker got `127.0.0.1:0` as a command.
+**Learning:** With an npm option before the package name, npm keeps parsing the options that follow as its own. The plain form, `npx relaymq --addr …`, passes everything after the package name through, and it does not prompt when the package is installed locally. `npx --no -- relaymq --addr …` also works.
+**Rule going forward:** Document and test `npx relaymq <flags>`. If an npx option is needed, end npm's options with `--`.
+
+## 2026-12-12 09:44 WAT — [ts] TypeScript 6 refuses `moduleResolution: "node10"` without opting in
+**Context:** The smoke test typechecks the installed package under NodeNext, bundler and node10 resolution, because old CommonJS projects still use node10.
+**Learning:** TypeScript 6 reports error TS5107 for `node10`, which is deprecated and is removed in 7.0, unless `"ignoreDeprecations": "6.0"` is set. Users on TS 5 are unaffected. `typesVersions` in `package.json` is what makes `relaymq/broker` resolve under node10.
+**Rule going forward:** Keep the node10 check, with `ignoreDeprecations`, while TypeScript 6 is current. Drop it, and `typesVersions`, once 7 makes node10 impossible.
+
+## 2026-12-12 09:44 WAT — [git] A bare `bin/` in .gitignore ignores every `bin` directory, at any depth
+**Context:** Before the m7 commit, a dry run (`git add -A -n`) listed every new file except `npm/relaymq/bin/relaymq.js`, the `npx relaymq` launcher. The package would have been committed without its entry point. Tests still passed, because they run from the working tree.
+**Learning:** In .gitignore, a pattern without a leading or middle slash matches at any level. So `bin/`, meant for a top-level build output, also matched `npm/relaymq/bin/`. `!npm/relaymq/bin/` re-includes it. This works because none of its parent directories is ignored.
+**Rule going forward:** Run `git add -A -n` before committing new directories, and check that nothing expected is missing. Anchor ignore rules meant for the top level (`/bin/`).

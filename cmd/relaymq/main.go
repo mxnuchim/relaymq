@@ -25,7 +25,10 @@ import (
 	"github.com/mxnuchim/relaymq/internal/wal"
 )
 
-const version = "0.0.1-dev"
+// version is a var, not a const, so a release build can stamp it:
+// go build -ldflags "-X main.version=0.1.0". The npm packages are built that
+// way (npm/scripts/build.mjs), so `relaymq version` matches the package.
+var version = "0.0.1-dev"
 
 // DefaultAddr is where the broker listens unless told otherwise.
 const DefaultAddr = ":7070"
@@ -157,7 +160,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if tty {
 		printBanner(stderr, newStyle(getenv), appURL(addr, ln.Addr()), cfg.dataDir)
 	} else {
-		log.Info("relaymq listening", "addr", addr, "version", version, "data_dir", dataDirLabel(cfg.dataDir))
+		// url is the address actually bound, so with --addr :0 it carries the
+		// port the system chose. startBroker() in the npm package reads it.
+		log.Info("relaymq listening", "addr", addr, "url", appURL(addr, ln.Addr()), "version", version, "data_dir", dataDirLabel(cfg.dataDir))
 	}
 
 	serveErr := make(chan error, 1)

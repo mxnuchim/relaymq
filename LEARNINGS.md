@@ -22,3 +22,9 @@ Two learnings in `journal/LEARNINGS.md` (2026-12-12 08:48): announce a server on
 
 ## 2026-12-12 09:06 WAT
 Two learnings in `journal/LEARNINGS.md` (2026-12-12 09:06 WAT): deleting a durable directory crash-safely, and a UI check racing the state it reads.
+
+## 2026-12-12 09:44 WAT
+Four learnings in `journal/LEARNINGS.md` (2026-12-12 09:44 WAT): `removeAllListeners` breaking a stop() waiter, the double SIGINT behind a launcher, `npx --no` eating flags, and TypeScript 6 refusing `node10` resolution.
+
+## 2026-12-12 09:44 WAT
+One more in `journal/LEARNINGS.md` (2026-12-12 09:44 WAT): the repo-wide `bin/` ignore rule hid the npm launcher.

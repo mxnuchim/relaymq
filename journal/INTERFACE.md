@@ -340,3 +340,5 @@ Manuchim started a simulation from an empty broker and could not get back to "No
 - **A crashed consumer says what it abandoned.** "Crashed, and abandoned its lease on #42", or "Crashed while waiting for work, so it held nothing". It used to claim an abandoned lease either way.
 - **A queue deleted while its page is open** shows the existing missing-queue view, with a link back to the overview.
 - **Not built:** deleting other queues from the UI. That would need a confirmation step, and nobody has asked for it.
+
+> **Note · 2026-12-12 09:44 WAT.** m7 (the npm package) adds no UI decisions. `npm/relaymq/README.md` shows the D-026 banner as `npx relaymq` prints it. The `relaymq listening` log line gained a `url=` field, which is machine output and not the banner.

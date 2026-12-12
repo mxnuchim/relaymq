@@ -783,3 +783,85 @@ Entry format:
 **Next:**
 - Manuchim reviews D-027 and the DECISIONS entry.
 - Then the npm question he asked mid-task: shipping RelayMQ through npm (the client SDK and the broker binary).
+
+## 2026-12-12 09:44 WAT — m7: the npm package (`npm install relaymq`)
+**Goal:** Manuchim: "I want users to be able to say npm install relaymq and use it in their typescript project". Then "start m7. Push to github when done and validated".
+
+**Steps:**
+1. **Broker.**
+   - `version` became a `var`, so builds can stamp it with `-ldflags -X`.
+   - The `relaymq listening` log line gained `url=` with the real port.
+   - New test: `TestTheListeningLineCarriesTheRealURL`.
+2. **`npm/relaymq`.** The package, ESM-only, for Node 20.19 and newer:
+   - `src/client.ts`: `RelayMQ` with publish, receive, queues, createQueue, deleteQueue, deadLetters, requeue and health. Uses only fetch.
+   - `src/consume.ts`: the worker loop. Concurrency, lease extension at half the remaining time, ack on return, nack on throw, a lost lease aborting `job.signal`, waiting for a missing queue, backoff with jitter, graceful `stop()`.
+   - `src/broker.ts`: `startBroker()` and `binaryPath()`.
+   - `bin/relaymq.js`: the `npx relaymq` launcher, with signal handling (see LEARNINGS).
+   - `src/errors.ts`: the error classes.
+3. **Distribution.** `npm/scripts/build.mjs`:
+   - cross-compiles a static binary into six platform packages, `@relaymq/{darwin,linux,win32}-{arm64,x64}`, each with `os` and `cpu`, listed in the main package's `optionalDependencies`;
+   - checks that the list matches;
+   - packs every tarball into `npm/dist/tarballs`.
+4. **`examples/node`.** A worker, a producer, and a demo that starts its own broker. The demo runs 20 jobs, and expects 18 acked and 2 dead letters.
+5. **`npm/scripts/smoke.mjs`.** Installs the packed tarballs into a copy of `examples/node`, then:
+   1. runs `npx relaymq version`;
+   2. runs `npx relaymq`, checks `/healthz` and the UI, and checks it exits 0 on SIGTERM;
+   3. typechecks under NodeNext, bundler and node10 resolution;
+   4. runs the demo;
+   5. loads the package from CommonJS;
+   6. runs a worker and a producer as separate processes.
+
+   Two runs failed on the way and were fixed: `npx --no` swallowing flags, and TS 6 refusing node10 (see LEARNINGS).
+6. **Makefile.** New targets `npm-deps`, `npm-gate` (typecheck and tests), `npm-build` (with `HOST=1` for this machine only) and `npm-smoke`. `make gate` now includes `npm-gate`.
+7. **Docs.**
+   - README: a "From Node and TypeScript" section, the `url=` field, and "Developing the npm package".
+   - ROADMAP: §4 marked built, with what was built.
+   - ARCHITECTURE: a section on the npm package, and the file map.
+   - DECISIONS: a new "The npm package" section, with 9 PROPOSED entries:
+     - the platform packages;
+     - the SIGINT launcher;
+     - ESM-only;
+     - fetch-only;
+     - consume semantics;
+     - the `url=` line;
+     - the dependencies (typescript 24 MB, vitest 3.3 MB, @types/node 2.7 MB; none ship);
+     - private until publish;
+     - (with the earlier SDK entry pointing to it).
+
+**Result:**
+- `make gate` passes:
+  - gofmt clean and vet silent;
+  - 948 Go tests (was 947);
+  - Vitest 290;
+  - npm 32 (11 client, 11 consume, 10 broker and launcher);
+  - stale check passes, and initial JS is 124.8 KB gzipped.
+- Playwright: 17 of 17.
+- `build.mjs` for all six targets earlier in the session: the main package is about 13 KB packed (14.6 KB with its README). Each platform package is about 3.0 MB packed and 7–7.7 MB unpacked. The Linux binaries are static, and the exec bit survives packing.
+- `npm-smoke` passes all six checks on darwin-arm64. npm skipped the five unpublished optional platform packages without error.
+- Not done:
+  - publishing, which needs Manuchim's npm account;
+  - a licence;
+  - a release workflow.
+
+  The packages are marked `"private": true` until then.
+
+**Files:**
+- `cmd/relaymq/{main.go,main_test.go}`;
+- `npm/relaymq/**` (package.json, package-lock.json, tsconfigs, src, bin, test, README);
+- `npm/scripts/{build,smoke}.mjs`;
+- `examples/node/**`;
+- `Makefile`, `.gitignore`;
+- `README.md`, `docs/{ROADMAP,ARCHITECTURE,DECISIONS}.md`.
+
+**Next:** discuss publishing with Manuchim:
+- the npm account and the `@relaymq` scope;
+- a licence;
+- 2FA, and the publish order (platforms first);
+- a GitHub Actions release on tag, with provenance.
+
+## 2026-12-12 09:44 WAT — m7 addendum: the launcher was ignored by git
+**Goal:** Commit m7 completely.
+**Steps:** A dry-run `git add` showed that `npm/relaymq/bin/relaymq.js` was hidden by the repo-wide `bin/` ignore rule. Added `!npm/relaymq/bin/` to `.gitignore`. See LEARNINGS.
+**Result:** The launcher is now included. No code changed, so the earlier gate result stands.
+**Files:** `.gitignore`, `journal/LEARNINGS.md`, `LEARNINGS.md`.
+**Next:** Commit and push m7.

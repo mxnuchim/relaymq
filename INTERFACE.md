@@ -22,3 +22,6 @@ D-026 (the startup banner at a terminal, PROPOSED) added to `journal/INTERFACE.m
 
 ## 2026-12-12 09:06 WAT
 D-027 (removing the sandbox after a simulation; honest crash wording, PROPOSED) added to `journal/INTERFACE.md`. Tokens unchanged; one new icon, `trash`.
+
+## 2026-12-12 09:44 WAT
+No UI decisions in m7 (the npm package). The package README reuses the D-026 banner; `journal/INTERFACE.md` records that in a note. Tokens unchanged.

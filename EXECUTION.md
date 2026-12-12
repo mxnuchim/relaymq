@@ -22,3 +22,9 @@ Startup banner at a terminal, and "listening" no longer printed before the bind:
 
 ## 2026-12-12 09:06 WAT
 Queues can be deleted (`DELETE /v1/queues/{name}`, `queue_deleted` event), and the simulation panel can remove its sandbox: see `journal/EXECUTION.md` (2026-12-12 09:06 WAT).
+
+## 2026-12-12 09:44 WAT
+m7, the npm package (`relaymq`: the broker for six platforms plus a TypeScript client), built, tested and smoke-installed, not published: see `journal/EXECUTION.md` (2026-12-12 09:44 WAT).
+
+## 2026-12-12 09:44 WAT
+m7 addendum: `.gitignore` re-includes `npm/relaymq/bin/`, which the bare `bin/` rule had hidden. See `journal/EXECUTION.md` (2026-12-12 09:44 WAT).
