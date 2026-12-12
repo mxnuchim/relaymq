@@ -2,6 +2,17 @@
 
 Versions of the `relaymq` npm package, and of the broker binary it carries.
 
+## 0.1.2 · 2026-12-12
+
+- A Docker image: `ghcr.io/mxnuchim/relaymq`, for linux/amd64 and
+  linux/arm64. It holds only the broker binary (built on `scratch`), runs as
+  user 65532, keeps its data in the `/data` volume, and has a built-in health
+  check. See "With Docker" in the README.
+- `relaymq healthcheck` asks a running broker's `/healthz` and exits 0 if it
+  is healthy, 1 if not: for Docker, Compose, or any process supervisor.
+  `--addr` (default `RELAYMQ_ADDR`, then `:7070`) and `--timeout` (3s).
+- The npm packages change only in carrying this broker.
+
 ## 0.1.1 · 2026-12-12
 
 - Fixed on Linux: stopping `npx relaymq` (or `npm run` of a script that runs

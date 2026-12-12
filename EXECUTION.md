@@ -52,3 +52,6 @@ relaymq 0.1.1 is public: approved by Manuchim, and verified from the registry wi
 
 ## 2026-12-12 11:30 WAT
 A Docker image (scratch, `relaymq healthcheck`, CI smoke, release to ghcr.io) and payflow, a test project in ~/Documents/payflow with a tested RelayMQ guide: see `journal/EXECUTION.md` (2026-12-12 11:30 WAT).
+
+## 2026-12-12 11:39 WAT
+Docker CI is green; payflow can now run entirely in Docker (Compose, guide part C, its own CI); 0.1.2 is prepared and gated, waiting for Manuchim's OK to tag. See `journal/EXECUTION.md` (2026-12-12 11:39 WAT).

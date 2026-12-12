@@ -169,8 +169,8 @@ volumes:
   ownership automatically. For a host directory instead (`-v ./data:/data`),
   make it writable by that user, or run with `--user "$(id -u)"`.
 - **Tags:** an exact version (`0.1.2`), the latest of a minor (`0.1`), and
-  `latest`. The image is published from each release tag; the first one comes
-  with the next release.
+  `latest`, for linux/amd64 and linux/arm64. Every release since 0.1.2 publishes
+  one.
 
 ## How delivery works
 

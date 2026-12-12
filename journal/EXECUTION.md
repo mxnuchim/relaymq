@@ -1103,3 +1103,28 @@ Entry format:
 1. The Docker CI result.
 2. Manuchim works through ADDING-RELAYMQ.md.
 3. The image reaches ghcr.io with the next release (0.1.2). Its package may need setting to public once.
+
+## 2026-12-12 11:39 WAT · payflow in Docker; release 0.1.2 prepared
+**Goal:** answer "can I run payflow on a new computer with only Docker, RelayMQ and all?" and make the answer yes.
+**Steps:**
+- **Docker CI:** read the public Actions page. "Run 5 of ci" (da44921, the image) and "Run 6 of ci" (dce3f27) completed successfully. That covers the image smoke test and the arm64 cross-build.
+- **payflow** (its own repo, ~/Documents/payflow, commit 51b6080):
+  - `Dockerfile`: node:24-alpine. It runs `npm ci --omit=dev --omit=optional`, or `npm install` when there is no lockfile yet, since payflow has no dependencies before the guide. The client needs no broker binary.
+  - `compose.yaml`: relaymq (`ghcr.io/mxnuchim/relaymq:0.1`), world, api, and `simulate` (profile `tools`).
+    - `world` and `api` have wget health checks; api waits for relaymq and world to be healthy.
+    - `init: true`, so `docker stop` is immediate.
+    - The failure rates are passed through from the shell (an empty value falls back to config's default).
+  - `simulate.ts` exits 1 if payments are still unsettled after 2 minutes, so CI catches a missing worker.
+  - `.github/workflows/compose.yml`: `docker compose up --build --wait`, then `docker compose run --rm simulate 30`.
+  - Guide: part B now points to the 0.1.2 image, and a new part C covers the worker service, the run, and the experiments as Docker commands.
+  - The worker's consumer name is now `worker-<host>-<pid>`. Inside containers every pid is the same (1, or a small number under init), so a name built from the pid alone would make every worker look like one consumer in the UI.
+- **RelayMQ 0.1.2:** version bumped with `version.mjs`, CHANGELOG entry (the image, `relaymq healthcheck`), README tags note updated.
+**Result:**
+- `make gate` exit 0 (npm 34 tests).
+- The guide's worker, as now written, passes `tsc` in the scratch copy.
+- **Not verified:** payflow's Compose setup has not run anywhere; there is no Docker here. Its CI will check it once payflow is on GitHub and the 0.1.2 image exists. Until then, `ghcr.io/mxnuchim/relaymq:0.1` does not exist, so `docker compose up` fails at the pull.
+**Files:** `npm/relaymq/package.json`, `npm/relaymq/package-lock.json`, `CHANGELOG.md`, `README.md`; payflow is outside this repo.
+**Next:**
+1. Manuchim's OK to push `v0.1.2`. Release run, then `approve.mjs 0.1.2`.
+2. Make the ghcr.io package public, once, in its GitHub package settings.
+3. Manuchim creates a GitHub repo for payflow and pushes it; its compose CI is the first real Docker run of payflow.
