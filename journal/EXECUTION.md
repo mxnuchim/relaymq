@@ -919,3 +919,25 @@ Entry format:
 2. Add the trusted publisher (mxnuchim/relaymq, release.yml) on each of the seven packages.
 3. Set "require 2FA, disallow tokens".
 4. Later releases go through `version.mjs` and a tag.
+
+## 2026-12-12 10:18 WAT — relaymq 0.1.0 published; the post-publish race closed
+**Goal:** Check Manuchim's first publish, and fix why his first `npx relaymq@0.1.0 version` said the broker was not installed.
+**Steps:**
+- Manuchim ran `npm login`, `make npm-build`, `publish.mjs --dry-run` and `publish.mjs`. All seven packages went out, platforms first.
+- The registry check showed every version listed, but the relaymq tarball still 404 (see LEARNINGS, this timestamp). It became downloadable about 20 seconds later.
+- His npx cache entry `8ea77456b89e9fbb` holds relaymq without `@relaymq`. I left it for him to remove.
+- A clean install from the registry, with a scratch npm cache, works end to end.
+- `publish.mjs` now waits, up to 15 minutes, for each platform tarball before publishing relaymq, then for relaymq's own.
+- `broker.ts`: the not-installed message now covers a release minutes old, and `npm cache npx rm`.
+- Docs:
+  - README: "On npm as relaymq since 0.1.0";
+  - ROADMAP §4: published;
+  - DECISIONS: the wait.
+**Result:**
+- `make npm-gate`: 32 of 32.
+- `node --check` passes on publish.mjs.
+- HEAD of both 0.1.0 tarballs returns 200.
+**Files:** `npm/scripts/publish.mjs`, `npm/relaymq/src/broker.ts`, `README.md`, `docs/{ROADMAP,DECISIONS}.md`.
+**Next:**
+- Trusted publishing on each of the seven packages, then "require 2FA, disallow tokens".
+- The broker.ts message ships with the next release (0.1.1).

@@ -29,8 +29,10 @@ export function binaryPath(): string {
     const supported = (PLATFORMS as readonly string[]).includes(platform);
     throw new RelayMQError(
       supported
-        ? `the RelayMQ broker for ${platform} is not installed. It comes with relaymq as the optional dependency ${pkg}; ` +
-            `reinstall without --no-optional / --omit=optional, or set RELAYMQ_BINARY to a relaymq binary.`
+        ? `the RelayMQ broker for ${platform} is not installed. It comes with relaymq as the optional dependency ${pkg}, ` +
+            `and npm skips an optional dependency it cannot get without an error: after --omit=optional, or when the release ` +
+            `was only minutes old. Reinstall relaymq (for npx, clear its cache first: npm cache npx rm), ` +
+            `or set RELAYMQ_BINARY to a relaymq binary.`
         : `there is no prebuilt RelayMQ broker for ${platform}. Build one from source (go build ./cmd/relaymq) and set RELAYMQ_BINARY to it.`,
       { cause: err },
     );

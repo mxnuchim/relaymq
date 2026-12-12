@@ -868,6 +868,10 @@ With the licence and an `@relaymq` organisation on npm in place, the
     before the tag.
 - Once trusted publishing works, each package's publishing access can be set
   to "Require two-factor authentication and disallow tokens".
+- `publish.mjs` publishes relaymq only once every platform tarball can be
+  downloaded, and then waits for relaymq's own. The registry lists a new
+  version at once, but serves its tarball minutes later. (Added 2026-12-12,
+  after 0.1.0: see LEARNINGS.)
 
 ## Proposed, not yet built
 

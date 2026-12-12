@@ -31,3 +31,6 @@ m7 addendum: `.gitignore` re-includes `npm/relaymq/bin/`, which the bare `bin/` 
 
 ## 2026-12-12 10:02 WAT
 npm release prep (MIT licence, publish/version scripts, release workflow) and a fix for `npm ci` failing on a fresh clone: see `journal/EXECUTION.md` (2026-12-12 10:02 WAT).
+
+## 2026-12-12 10:18 WAT
+relaymq 0.1.0 is on npm. The first npx try missed the broker (registry lag), and publish.mjs now waits for it: see `journal/EXECUTION.md` (2026-12-12 10:18 WAT).

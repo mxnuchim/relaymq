@@ -125,9 +125,8 @@ throwaway in-memory broker on a free port and stops it when you are done.
 The package's own [README](npm/relaymq/README.md) has the whole API, and
 [examples/node](examples/node) has a worker, a producer and a demo.
 
-> Not published to the npm registry yet. Until it is, build the tarballs
-> with `make npm-build` and install them by path. `make npm-smoke` does exactly
-> that, in a copy of `examples/node`, and checks the result works.
+On npm as [`relaymq`](https://www.npmjs.com/package/relaymq) since 0.1.0
+(2026-12-12). Node 20.19 or newer, on macOS, Linux or Windows, on arm64 or x64.
 
 The package installs the right broker binary for the machine through
 per-platform packages (`@relaymq/darwin-arm64`, `@relaymq/linux-x64`, …),
@@ -412,7 +411,7 @@ The tag starts `.github/workflows/release.yml`. It runs the gates, builds all
 six platforms, installs them the way a user would, and publishes through npm's
 trusted publishing, which needs no token.
 
-The first release, 0.1.0, is published by hand, because trusted publishing can
+The first release, 0.1.0, was published by hand, because trusted publishing can
 only be set up on a package that exists:
 
 ```bash

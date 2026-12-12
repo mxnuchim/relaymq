@@ -158,7 +158,7 @@ UI entries in DECISIONS marked so.
 
 ---
 
-## 4. The SDK · *built 2026-12-12, not yet published*
+## 4. The SDK · *built and published 2026-12-12 (relaymq 0.1.0)*
 
 **Why last:** it is a client of a now-stable HTTP API, so every day it waits is a
 day of API churn it doesn't have to absorb. Its main job — automatic lease
@@ -244,6 +244,12 @@ workflow.
 
 What remains is the first publish by hand, then trusted publishing on each
 package.
+
+**Published (2026-12-12 10:16 WAT).** Manuchim published 0.1.0 by hand: all
+seven packages. A clean install from the registry works: `npx relaymq@0.1.0
+version`, and `publish` → `consume` against `startBroker()`.
+
+Left: trusted publishing on each package, so `v*` tags publish from CI.
 
 ---
 

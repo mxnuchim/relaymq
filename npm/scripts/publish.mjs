@@ -57,6 +57,11 @@ const tag = version.includes("-") ? "next" : "latest";
 console.log(`${dryRun ? "Dry run: " : ""}publishing relaymq ${version} (commit ${head.slice(0, 7)}, dist-tag ${tag})\n`);
 const done = [];
 for (const { name, file } of order) {
+  // relaymq goes out only once every platform package can be downloaded.
+  // The registry lists a new version at once but serves its tarball minutes
+  // later, and an install in between silently skips the broker. That happened
+  // to 0.1.0, and npx cached the broken install (journal/LEARNINGS.md, 2026-12-12).
+  if (name === pkg.name && !dryRun) for (const p of platforms) await downloadable(p);
   if (published(name)) {
     console.log(`» ${name}@${version} is already on the registry; skipping`);
     done.push(`${name}  (already published)`);
@@ -73,9 +78,29 @@ for (const { name, file } of order) {
   done.push(name);
 }
 
+if (!dryRun) await downloadable(pkg.name);
+
 console.log(`\n${dryRun ? "Dry run complete: nothing was uploaded." : `Published relaymq ${version}:`}`);
 for (const d of done) console.log(`  ${d}`);
 if (!dryRun) console.log(`\nTry it: npx relaymq@${version} version`);
+
+// Waits, for up to 15 minutes, until name@version's tarball can be downloaded.
+async function downloadable(name) {
+  const url = `https://registry.npmjs.org/${name}/-/${name.split("/").pop()}-${version}.tgz`;
+  const deadline = Date.now() + 15 * 60_000;
+  let said = false;
+  for (;;) {
+    const res = await fetch(url, { method: "HEAD" }).catch(() => null);
+    if (res?.ok) {
+      if (said) console.log(`  ${name}@${version} can be downloaded now`);
+      return;
+    }
+    if (Date.now() > deadline) fail(`${name}@${version} still cannot be downloaded (${url}); run this again later: published versions are skipped`);
+    if (!said) console.log(`» waiting until ${name}@${version} can be downloaded (the registry is still processing it)`);
+    said = true;
+    await new Promise((r) => setTimeout(r, 10_000));
+  }
+}
 
 // Is name@version on the registry? A 404 means no; any other error stops us,
 // because guessing wrong would mean publishing out of order.

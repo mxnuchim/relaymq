@@ -31,3 +31,6 @@ One more in `journal/LEARNINGS.md` (2026-12-12 09:44 WAT): the repo-wide `bin/` 
 
 ## 2026-12-12 10:02 WAT
 One learning in `journal/LEARNINGS.md` (2026-12-12 10:02 WAT): unpublished optional dependencies in package.json make `npm ci` refuse the lockfile.
+
+## 2026-12-12 10:18 WAT
+One learning in `journal/LEARNINGS.md` (2026-12-12 10:18 WAT): a new version's metadata appears before its tarball, so an install in between silently skips the optional broker, and npx caches the result.

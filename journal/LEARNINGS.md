@@ -452,3 +452,16 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 - Publishing 0.1.0 would not fix it: each release bumps the pins to platform versions that are published only after CI has tested them.
 **Fix:** The pins are not in the source package.json. `npm/scripts/build.mjs` adds them to a staged copy (`npm/dist/relaymq`), which is what gets packed and published. It also drops `scripts` and `devDependencies` from that copy. `build.mjs` refuses a source package.json that lists `optionalDependencies`.
 **Rule going forward:** Never put a not-yet-published package in a package.json that has a lockfile. Test `npm ci` from an empty directory, with only package.json and the lockfile, after changing either. A passing local gate proves nothing about a fresh clone when it skips the install step.
+
+## 2026-12-12 10:18 WAT — [npm] A just-published version is listed before it can be downloaded, and npx caches what it got
+**Context:** Manuchim published 0.1.0 with `publish.mjs`. Each package printed "Your package is being processed and may take a few minutes to become available." His immediate `npx relaymq@0.1.0 version` installed relaymq without `@relaymq/darwin-arm64`, and the launcher said the broker was not installed.
+**Learning:**
+- At 10:16 WAT, `npm view` already listed all seven at 0.1.0. But a HEAD of `registry.npmjs.org/relaymq/-/relaymq-0.1.0.tgz` was 404 while the platform tarballs were 200, and the relaymq tarball turned 200 about 20 seconds later.
+- npm skips an optional dependency it cannot fetch, without an error. So an install during that window gets relaymq without its broker.
+- npx then keeps that install in `~/.npm/_npx/<key>`, here `8ea77456b89e9fbb`, and reuses it on later runs. The install stays broken after the registry catches up, until the entry is removed: `npm cache npx ls`, then `npm cache npx rm <key>`.
+- Publishing the platform packages first is necessary, but not enough.
+- A fresh install with a separate npm cache, after the tarballs were up, worked: `npx relaymq@0.1.0 version`, then `npm install relaymq` (2 packages), then publish and consume against `startBroker()`.
+**Rule going forward:**
+- `publish.mjs` waits until every platform tarball can be downloaded before it publishes relaymq, and waits for relaymq's tarball before it says "Try it".
+- The launcher's not-installed message names this cause and the npx cache fix.
+- After any release, test from a scratch cache (`npm_config_cache=<tmp>`), never from the cache that did the publishing.
