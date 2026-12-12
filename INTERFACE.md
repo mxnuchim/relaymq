@@ -16,3 +16,6 @@ m6.6 added D-024 (failure simulation in the browser, PROPOSED) to `journal/INTER
 
 ## 2026-12-07 09:58 WAT
 m6.7 added D-025 (accessible names from visible text; reduced motion with no moving parts; whole names in the simulation panel, PROPOSED) to `journal/INTERFACE.md`. The tokens block is unchanged.
+
+## 2026-12-12 08:48 WAT
+D-026 (the startup banner at a terminal, PROPOSED) added to `journal/INTERFACE.md`. Tokens unchanged.

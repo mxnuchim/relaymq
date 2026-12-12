@@ -313,3 +313,18 @@ Found by the m6.7 audits (axe and a reduced-motion check in `web/e2e/a11y.spec.t
 
   Spinners still turn (D-012).
 - **Consumer rows in the simulation panel** keep the name and the tally whole. When the row is narrow, the tally moves under the name instead of either breaking mid-word.
+
+### D-026 · 2026-12-12 08:48 WAT · PROPOSED · The broker greets a person at a terminal with a banner
+Manuchim started the broker and could not tell it was running: the only output was a `key=value` log line.
+
+- **At a terminal** (stderr is a TTY), startup prints a short banner after the port is open:
+  - an orange `●` (xterm-256 colour 208, the nearest palette colour to `--accent`), then "RelayMQ is running" in bold and the version, dimmed;
+  - Open: the UI's URL, in bold. A listener on every interface prints as `localhost`, and the port is the real one;
+  - API: the URL plus `/v1`;
+  - Data: the data dir with "(kept across restarts)", or, in memory, "in memory: everything is lost when it stops" in yellow;
+  - "Press Ctrl-C to stop.", dimmed.
+
+  Ctrl-C then prints "Stopping…" and "Stopped." Labels are dimmed and values are plain, so the eye lands on the URL.
+- **No emoji.** The `●` matches the UI's live dot and has the same width in every terminal font, while emoji widths vary.
+- **Colour is never the only signal.** Every line reads the same without colour. `NO_COLOR` (any value) or `TERM=dumb` turns colour off.
+- **Not at a terminal** (a file, a pipe, systemd, Docker), output is unchanged: one slog line per event, which is what log tools parse.

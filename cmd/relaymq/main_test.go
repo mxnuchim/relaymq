@@ -233,6 +233,9 @@ func TestListenFailureExitsWithAnError(t *testing.T) {
 	if !strings.Contains(stderr.String(), "listen on") {
 		t.Errorf("stderr = %q, want it to say which address failed", stderr.String())
 	}
+	if strings.Contains(stderr.String(), "listening") {
+		t.Errorf("stderr = %q: it claimed to be listening on a port it never got", stderr.String())
+	}
 }
 
 // The whole lifecycle in one test: it serves, it answers, and cancelling the

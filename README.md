@@ -19,6 +19,18 @@ Build and start the broker:
 go build -o relaymq ./cmd/relaymq && ./relaymq
 ```
 
+It tells you when it is ready:
+
+```
+  ● RelayMQ is running  v0.0.1-dev
+
+    Open   http://localhost:7070
+    API    http://localhost:7070/v1
+    Data   relaymq-data (kept across restarts)
+
+  Press Ctrl-C to stop.
+```
+
 It listens on `:7070` and keeps its queues in `./relaymq-data`, created on first
 run. Open **http://localhost:7070** to watch it: every step below shows up
 there as it happens. Now, in another terminal, publish a job:
@@ -304,14 +316,17 @@ Times in responses (`lease_deadline`, `dead_since`) are always UTC.
 
 ## Configuration
 
-| | |
-|---|---|
 | Flag | Environment | Default | |
 |---|---|---|---|
 | `--addr` | `RELAYMQ_ADDR` | `:7070` | Listen address. |
 | `--data-dir` | `RELAYMQ_DATA_DIR` | `relaymq-data` | Where queues are persisted. `memory` keeps everything in RAM and loses it on exit. |
 
 The flag beats the environment, which beats the default.
+
+At a terminal the broker prints the banner above, in colour unless `NO_COLOR`
+is set. When its output goes to a file or a pipe it logs one `key=value` line
+per event instead (`msg="relaymq listening" addr=:7070 …`), which is what log
+tools expect.
 
 `SIGINT` or `SIGTERM` drains in-flight HTTP requests, then stops the queues,
 compacting each queue's log into a snapshot so the next start is quick.

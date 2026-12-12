@@ -707,3 +707,30 @@ Entry format:
 **Result:** `main` matches `origin/main`. Working tree clean. Final report given to Manuchim.
 **Files:** `EXECUTION.md`, `LEARNINGS.md`, `INTERFACE.md` (root pointers, written after the 09:58 entry).
 **Next:** Manuchim reviews the PROPOSED decisions (INTERFACE D-010, D-012 to D-025; DECISIONS m6 entries) and runs a VoiceOver spot check.
+
+## 2026-12-12 08:48 WAT — A startup banner, so you can see the broker is running
+**Goal:** Manuchim couldn't tell the broker had started: the only output was a `level=INFO msg="relaymq listening"` line. He asked for something friendlier.
+**Steps:**
+1. Added `cmd/relaymq/banner.go`:
+   - `isTerminal` (stdlib `ModeCharDevice`);
+   - `newStyle` (xterm-256 orange, off with `NO_COLOR` or `TERM=dumb`);
+   - `appURL` (prints `localhost` for every-interface addresses, and the real port);
+   - `printBanner`.
+2. `run()`:
+   - At a terminal, prints the banner instead of the "listening" line, folds the in-memory warning into it, and says "Stopping…" and "Stopped." on Ctrl-C.
+   - Anywhere else, the log lines are unchanged.
+3. Fixed a bug found on the way: "listening" was printed before the port was bound. It now calls `net.Listen` first, then `srv.Serve(ln)`. See LEARNINGS.
+4. Tests:
+   - 5 new tests for the URL rules, the banner content, the in-memory warning, colour switches, and terminal detection;
+   - `TestListenFailureExitsWithAnError` now also checks that no "listening" is printed.
+5. Checked by hand:
+   - under a pseudo-terminal (`script`), the banner and Ctrl-C lines are right, with correct escape codes;
+   - with stderr to a file, the output is exactly the four old log lines.
+6. README:
+   - the quickstart shows the banner;
+   - Configuration explains terminal output against log output, and `NO_COLOR`;
+   - removed a stray empty header row above the configuration table.
+
+**Result:** gofmt clean, vet silent; `go test -race ./...` runs 936 tests (was 931), 0 failing. The web UI is unchanged.
+**Files:** `cmd/relaymq/banner.go` (new), `cmd/relaymq/banner_test.go` (new), `cmd/relaymq/main.go`, `cmd/relaymq/main_test.go`, `README.md`.
+**Next:** Manuchim reviews D-026 and carries on with hands-on testing.

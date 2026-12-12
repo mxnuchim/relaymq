@@ -397,3 +397,13 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 - An animation started from script (`element.animate`, here the connection halo) ignores the stylesheet's media query.
 - A `transition` on a property that changes (the flow's dots) is an animation too, and needs its own `transition: none`.
 **Rule going forward:** Test reduced motion by listing running animations and transitions under the emulated preference, not by looking. Every script-started animation checks `matchMedia('(prefers-reduced-motion: reduce)')` itself.
+
+## 2026-12-12 08:48 WAT — [go] "listening" was logged before the port was bound
+**Context:** While adding the startup banner. `run()` logged "relaymq listening" inside the goroutine, then called `srv.ListenAndServe()`.
+**Learning:** `ListenAndServe` binds and serves in one call, so anything printed before it is printed before the bind succeeds. With the port taken, the output said "listening" and then "listen on :7070: address already in use". Calling `net.Listen` first and then `srv.Serve(ln)` makes the announcement true, and lets it print the real port (`:0`). `Serve` closes the listener when it returns, even when `Shutdown` ran before it started, so nothing leaks.
+**Rule going forward:** Bind with `net.Listen` before announcing a server, then hand the listener to `Serve`. `TestListenFailureExitsWithAnError` now checks that a failed bind never says "listening".
+
+## 2026-12-12 08:48 WAT — [go] Detecting a terminal with only the standard library
+**Context:** The banner must appear only for a person, not in log files, and Go is stdlib-only here (no `golang.org/x/term`).
+**Learning:** `os.File.Stat()` on a TTY reports `os.ModeCharDevice`. A regular file and a pipe do not. It cannot tell a serial port from a terminal, but a wrong answer only changes how the output looks. To test a TTY by hand on macOS, `script -q out.txt ./relaymq` runs the program under a pseudo-terminal and records its output, escape codes included.
+**Rule going forward:** Choose human or machine output with `isTerminal(stderr)` (in `cmd/relaymq/banner.go`). Respect `NO_COLOR` and `TERM=dumb`. Verify a TTY's output with `script` and `cat -v`.

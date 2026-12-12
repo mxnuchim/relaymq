@@ -16,3 +16,6 @@ m6.6 added five learnings to `journal/LEARNINGS.md` (2026-12-07 09:34): menus cl
 
 ## 2026-12-07 09:58 WAT
 m6.7 added three learnings to `journal/LEARNINGS.md` (2026-12-07 09:58): aria-labels that break Label in Name, axe measuring contrast mid-fade, and reduced-motion gaps in `@starting-style`, script animations and transitions.
+
+## 2026-12-12 08:48 WAT
+Two learnings in `journal/LEARNINGS.md` (2026-12-12 08:48): announce a server only after `net.Listen`, and detect a terminal with the stdlib.

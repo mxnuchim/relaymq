@@ -16,3 +16,6 @@ m6.6 (failure simulation, commit 9438456) and the first half of m6.7 (performanc
 
 ## 2026-12-07 09:58 WAT
 m6.7 closed and milestone 6 complete: see `journal/EXECUTION.md` (2026-12-07 09:58) for the audits, the soak result and the final numbers.
+
+## 2026-12-12 08:48 WAT
+Startup banner at a terminal, and "listening" no longer printed before the bind: see `journal/EXECUTION.md` (2026-12-12 08:48).

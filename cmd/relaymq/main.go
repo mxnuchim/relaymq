@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -98,6 +99,10 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	addr := cfg.addr
 
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// A person at a terminal gets a banner and plain sentences for start and
+	// stop; anything else (a file, a pipe, a test) gets the log lines. Errors
+	// and recovery reports are logged either way. See banner.go.
+	tty := isTerminal(stderr)
 
 	// Recover before listening: a data dir that cannot be read must stop the
 	// broker before it accepts a single request, not fail the first one.
@@ -113,7 +118,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		}
 		return exitError
 	}
-	if cfg.dataDir == "" {
+	if cfg.dataDir == "" && !tty { // the banner says it at a terminal
 		log.Warn("relaymq running in memory: every message is lost when it stops")
 	}
 	for _, r := range b.Recovered() {
@@ -141,10 +146,24 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	// streams end at once instead of holding the exit for the grace period.
 	srv.RegisterOnShutdown(api.CloseStreams)
 
+	// Open the port before announcing anything. ListenAndServe would bind
+	// inside the goroutine, after "listening" had already been printed, so a
+	// port in use read as "listening" followed by an error.
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		fmt.Fprintf(stderr, "relaymq: listen on %s: %v\n", addr, err)
+		return exitError
+	}
+	if tty {
+		printBanner(stderr, newStyle(getenv), appURL(addr, ln.Addr()), cfg.dataDir)
+	} else {
+		log.Info("relaymq listening", "addr", addr, "version", version, "data_dir", dataDirLabel(cfg.dataDir))
+	}
+
 	serveErr := make(chan error, 1)
 	go func() {
-		log.Info("relaymq listening", "addr", addr, "version", version, "data_dir", dataDirLabel(cfg.dataDir))
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		// Serve closes ln when it returns, including when Shutdown ran first.
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serveErr <- err
 			return
 		}
@@ -154,13 +173,18 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	select {
 	case err := <-serveErr:
 		if err != nil {
-			fmt.Fprintf(stderr, "relaymq: listen on %s: %v\n", addr, err)
+			fmt.Fprintf(stderr, "relaymq: serve on %s: %v\n", addr, err)
 			return exitError
 		}
 		return exitOK
 
 	case <-ctx.Done():
-		log.Info("relaymq shutting down")
+		if tty {
+			// The terminal has just echoed ^C; start on a fresh line.
+			fmt.Fprintln(stderr, "\n  Stopping…")
+		} else {
+			log.Info("relaymq shutting down")
+		}
 	}
 
 	// Stop accepting connections and let in-flight requests drain, then stop
@@ -184,7 +208,11 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		fmt.Fprintf(stderr, "relaymq: %v\n", shutdownErr)
 		return exitError
 	}
-	log.Info("relaymq stopped")
+	if tty {
+		fmt.Fprintln(stderr, "  Stopped.")
+	} else {
+		log.Info("relaymq stopped")
+	}
 	return exitOK
 }
 
