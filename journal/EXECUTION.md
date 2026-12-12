@@ -865,3 +865,57 @@ Entry format:
 **Result:** The launcher is now included. No code changed, so the earlier gate result stands.
 **Files:** `.gitignore`, `journal/LEARNINGS.md`, `LEARNINGS.md`.
 **Next:** Commit and push m7.
+
+## 2026-12-12 10:02 WAT — npm release prep
+**Goal:** Get everything ready for Manuchim's first `npm publish`, and for releases from CI after that. He has created the npm account (with 2FA) and the `relaymq` organisation, and chose MIT. Nothing is published: that is his step.
+**Steps:**
+- `LICENSE` (MIT, "Copyright (c) 2026 Manuchim"). `"license": "MIT"` and `LICENSE` in `files`. `"private": true` removed.
+- `build.mjs`:
+  - platform manifests get `publishConfig.access: public`, because scoped packages default to restricted;
+  - it writes `npm/dist/build.json` (version, commit, dirty, hostOnly).
+- `npm/scripts/publish.mjs` (with `--dry-run`):
+  - order: the platform packages first, then relaymq;
+  - it refuses a host-only, stale, other-version or dirty build, and a dirty tree;
+  - it skips versions already on the registry, so it can be rerun;
+  - prereleases go to the `next` tag.
+- `npm/scripts/version.mjs` sets the version in package.json and the lockfile.
+- `.github/workflows/release.yml`, on a `v*` tag:
+  - checks the tag against the version, and npm ≥ 11.5.1;
+  - runs `go-gate`, `npm-gate`, `npm-build` and `npm-smoke`;
+  - runs `publish.mjs` through trusted publishing (OIDC, `id-token: write`), with no token.
+- **The first gate run failed in `npm ci`** (see LEARNINGS, this timestamp). The fix: platform `optionalDependencies` are added only to a staged published copy, `npm/dist/relaymq`. They are removed from the source package.json and the lockfile.
+- Docs:
+  - README: a "Releasing" section, and "Licence";
+  - DECISIONS: MIT CONFIRMED by Manuchim; the release process PROPOSED; a cost note on the optional deps;
+  - ARCHITECTURE: the file map, and the staged copy;
+  - ROADMAP §4: the release prep.
+**Result:**
+- `caffeinate -i make gate`: exit 0.
+  - Go packages all ok.
+  - Vitest 290 of 290.
+  - The stale check passes. Initial JS is 124.8 KB gzipped.
+  - npm: 32 of 32.
+- A fresh `npm ci --dry-run` from package.json and the lockfile alone: exit 0. It was EUSAGE before the fix.
+- `make npm-build HOST=1` then `make npm-smoke`: all six checks pass on darwin-arm64.
+- The packed relaymq has license MIT, no scripts or devDependencies, and the six pins at 0.1.0. Each platform tarball has LICENSE, bin, package.json and README.
+- `publish.mjs --dry-run` refuses the HOST=1 build.
+- Commit 8753ea6. A full `make npm-build` from it:
+
+  | Package | Packed | Unpacked |
+  |---|---|---|
+  | relaymq | 15.1 KB | 47.3 KB |
+  | each platform package | 2.9–3.3 MB | 7.0–7.7 MB |
+
+  `build.json` shows dirty false and hostOnly false.
+- `node npm/scripts/publish.mjs --dry-run` ran all seven, platforms first, "tag latest and public access (dry-run)". Nothing was uploaded.
+- YAML parses. The workflow has not run yet: it only runs on a tag.
+**Files:**
+- `LICENSE`, `.github/workflows/release.yml`;
+- `npm/scripts/{build,publish,version}.mjs`;
+- `npm/relaymq/package{,-lock}.json`;
+- `README.md`, `docs/{ARCHITECTURE,DECISIONS,ROADMAP}.md`.
+**Next:**
+1. Manuchim runs `npm login`, `make npm-build` and `node npm/scripts/publish.mjs`.
+2. Add the trusted publisher (mxnuchim/relaymq, release.yml) on each of the seven packages.
+3. Set "require 2FA, disallow tokens".
+4. Later releases go through `version.mjs` and a tag.

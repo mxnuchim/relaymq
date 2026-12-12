@@ -443,3 +443,12 @@ Tags: [concept] [go] [design] [bug] [tooling] [perf] [product]
 **Context:** Before the m7 commit, a dry run (`git add -A -n`) listed every new file except `npm/relaymq/bin/relaymq.js`, the `npx relaymq` launcher. The package would have been committed without its entry point. Tests still passed, because they run from the working tree.
 **Learning:** In .gitignore, a pattern without a leading or middle slash matches at any level. So `bin/`, meant for a top-level build output, also matched `npm/relaymq/bin/`. `!npm/relaymq/bin/` re-includes it. This works because none of its parent directories is ignored.
 **Rule going forward:** Run `git add -A -n` before committing new directories, and check that nothing expected is missing. Anchor ignore rules meant for the top level (`/bin/`).
+
+## 2026-12-12 10:02 WAT — [npm] `npm ci` refuses a lockfile that cannot lock unpublished optionalDependencies
+**Context:** m7 listed the six `@relaymq/<platform>` packages in `npm/relaymq/package.json` as `optionalDependencies`, before any of them was on the registry. `make gate` passed on this Mac. With the release prep, the lockfile became newer than `node_modules`, so `make npm-deps` ran `npm ci`, and it failed with EUSAGE: "Missing: @relaymq/darwin-arm64@ from lock file". The m7 commit's own package.json and lockfile fail in the same way in an empty directory.
+**Learning:**
+- `npm install` cannot resolve a package that is not published, so it leaves no lock entry for it. `npm ci` then treats package.json and the lockfile as out of sync, even though the dependencies are optional.
+- The gate passed locally only because `npm-deps` skips `npm ci` when `node_modules` is newer than the lockfile. A fresh clone, and every CI run, would have failed.
+- Publishing 0.1.0 would not fix it: each release bumps the pins to platform versions that are published only after CI has tested them.
+**Fix:** The pins are not in the source package.json. `npm/scripts/build.mjs` adds them to a staged copy (`npm/dist/relaymq`), which is what gets packed and published. It also drops `scripts` and `devDependencies` from that copy. `build.mjs` refuses a source package.json that lists `optionalDependencies`.
+**Rule going forward:** Never put a not-yet-published package in a package.json that has a lockfile. Test `npm ci` from an empty directory, with only package.json and the lockfile, after changing either. A passing local gate proves nothing about a fresh clone when it skips the install step.

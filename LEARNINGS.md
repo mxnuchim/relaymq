@@ -28,3 +28,6 @@ Four learnings in `journal/LEARNINGS.md` (2026-12-12 09:44 WAT): `removeAllListe
 
 ## 2026-12-12 09:44 WAT
 One more in `journal/LEARNINGS.md` (2026-12-12 09:44 WAT): the repo-wide `bin/` ignore rule hid the npm launcher.
+
+## 2026-12-12 10:02 WAT
+One learning in `journal/LEARNINGS.md` (2026-12-12 10:02 WAT): unpublished optional dependencies in package.json make `npm ci` refuse the lockfile.

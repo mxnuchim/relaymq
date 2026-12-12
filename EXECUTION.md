@@ -28,3 +28,6 @@ m7, the npm package (`relaymq`: the broker for six platforms plus a TypeScript c
 
 ## 2026-12-12 09:44 WAT
 m7 addendum: `.gitignore` re-includes `npm/relaymq/bin/`, which the bare `bin/` rule had hidden. See `journal/EXECUTION.md` (2026-12-12 09:44 WAT).
+
+## 2026-12-12 10:02 WAT
+npm release prep (MIT licence, publish/version scripts, release workflow) and a fix for `npm ci` failing on a fresh clone: see `journal/EXECUTION.md` (2026-12-12 10:02 WAT).
